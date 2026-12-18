@@ -4226,13 +4226,13 @@ function CampaignLibrary({ version, active, onPick }) {
     <div style={{ display: 'grid', gap: 12, gridTemplateColumns: 'repeat(auto-fill, minmax(240px, 1fr))' }}>
       {rows.map(t => (
         <button key={t.kind} type="button" onClick={() => onPick(t.kind)}
-                style={{ textAlign: 'left', cursor: 'pointer', font: 'inherit', color: 'inherit',
-                         background: active === t.kind ? 'var(--bg-section)' : 'var(--bg-1, #fff)',
+                style={{ textAlign: 'left', cursor: 'pointer', font: 'inherit', color: 'var(--fg-1)',
+                         background: active === t.kind ? 'var(--bg-card-2)' : 'var(--bg-card)',
                          border: `1px solid ${active === t.kind ? 'var(--notati-walnut)' : 'var(--border-1)'}`,
                          borderRadius: 'var(--r-5)', padding: '16px 18px', display: 'flex',
                          flexDirection: 'column', gap: 6 }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', gap: 8 }}>
-            <strong style={{ fontSize: 15 }}>{t.title}</strong>
+            <strong style={{ fontSize: 15, color: 'var(--fg-1)' }}>{t.title}</strong>
             <span style={{ fontSize: 22, fontWeight: 800, color: t.count ? 'var(--notati-walnut)' : 'var(--fg-3)' }}>{t.count}</span>
           </div>
           <span style={{ fontSize: 13, color: 'var(--fg-3)', lineHeight: 1.5, flex: 1 }}>{t.who}</span>
