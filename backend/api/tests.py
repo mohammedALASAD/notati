@@ -15,7 +15,8 @@ from rest_framework.test import APIClient, APIRequestFactory, force_authenticate
 from . import pdfutils, verification
 from .models import (User, Course, Note, NoteFile, Access, BagItem, VerificationCode,
                      Order, OrderItem, DiscountCode, DiscountRedemption, Upload,
-                     UploadFile, Semester, DownloadLog, Testimonial)
+                     UploadFile, Semester, DownloadLog, Testimonial, Campaign,
+                     CampaignRecipient)
 from .serializers import NoteSerializer, RegisterSerializer
 
 
@@ -3496,3 +3497,254 @@ class InsightsLoadFastTests(TestCase):
         for i in range(12, 30):
             Semester.objects.create(label=f'Semester {i}', position=i)
         self.assertEqual(cost(), few)
+
+
+
+class WinbackCampaignTests(TestCase):
+    """Students who signed up and never bought get one email with a code of
+    their own. The rules that matter: nobody who has bought, nobody who said
+    stop, nobody twice — and the money it brings in is counted."""
+
+    def setUp(self):
+        Semester.objects.all().delete()
+        self.sem = Semester.objects.create(label='Semester 11', position=11, is_current=True)
+        self.admin = User.objects.create_user('admin@x.com', 'pw', name='Admin', role='admin')
+        self.course = Course.objects.create(name='ITNE233', college='IT')
+        self.other_course = Course.objects.create(name='ACC112', college='Business')
+        self.paid = Note.objects.create(course=self.course, chapter_number=1,
+                                        chapter_title='Routing', price=Decimal('1.500'))
+        self.free = Note.objects.create(course=self.course, chapter_number=2,
+                                        chapter_title='Intro', price=Decimal('0'))
+        self.acc = Note.objects.create(course=self.other_course, chapter_number=1,
+                                       chapter_title='Basics', price=Decimal('0'))
+        mk = lambda e, n: User.objects.create_user(e, 'pw', name=n)
+        self.reader = mk('reader@x.com', 'Reem Ali')            # opened chapters → previewed
+        self.cold = mk('cold@x.com', 'Omar Saleh')               # never opened → cold
+        self.cancelled = mk('cancel@x.com', 'Huda Isa')          # cancelled order → WhatsApp
+        self.cancelled.phone = '3300 1111'; self.cancelled.save()
+        self.buyer = mk('buyer@x.com', 'Bader')                  # paid order → excluded
+        self.handed = mk('hand@x.com', 'Hamad')                  # unlocked by hand → excluded
+        self.freeonly = mk('free@x.com', 'Fatima')               # free-chapter grant only → not a buyer
+        self.quit = mk('quit@x.com', 'Qassim')                   # opted out → excluded
+        self.quit.marketing_opt_out = True; self.quit.save()
+        self.gone = mk('gone@x.com', 'Ghazi')                    # inactive → excluded
+        self.gone.is_active = False; self.gone.save()
+        # The reader looked at ITNE233 three times and ACC112 once.
+        for _ in range(3):
+            DownloadLog.objects.create(user=self.reader, note=self.free, kind='open')
+        DownloadLog.objects.create(user=self.reader, note=self.acc, kind='preview')
+        Order.objects.create(user=self.cancelled, status='cancelled',
+                             subtotal=Decimal('1.500'), total=Decimal('1.500'))
+        Order.objects.create(user=self.buyer, status='paid', subtotal=Decimal('1.500'),
+                             total=Decimal('1.500'), paid_at=timezone.now())
+        Access.objects.create(user=self.handed, note=self.paid, semester=self.sem,
+                              price=Decimal('1.500'))
+        Access.objects.create(user=self.freeonly, note=self.free, semester=self.sem)
+        cache.clear()
+
+    def _c(self, user=None):
+        c = APIClient(); c.force_authenticate(user or self.admin); return c
+
+    def _send(self, errors=None):
+        """POST the campaign with the email provider stubbed out."""
+        def fake(messages):
+            self.sent_messages = messages
+            return errors(messages) if errors else [''] * len(messages)
+        with patch('api.emails.send_campaign_batch', side_effect=fake):
+            return self._c().post('/api/admin/campaigns/winback/', {}, format='json')
+
+    # ── who is in it ──────────────────────────────────────────────────────
+
+    def test_the_audience_is_exactly_the_students_who_never_bought(self):
+        data = self._c().get('/api/admin/campaigns/winback/').data
+        emails = {r['email'] for r in data['audience']}
+        self.assertEqual(emails, {'reader@x.com', 'cold@x.com', 'cancel@x.com', 'free@x.com'})
+        self.assertEqual(data['total'], 4)
+
+    def test_each_student_is_put_in_the_right_group(self):
+        data = self._c().get('/api/admin/campaigns/winback/').data
+        seg = {r['email']: r['segment'] for r in data['audience']}
+        self.assertEqual(seg['reader@x.com'], 'previewed')
+        self.assertEqual(seg['cold@x.com'], 'cold')
+        self.assertEqual(seg['cancel@x.com'], 'cancelled')
+        self.assertEqual(data['counts'], {'previewed': 1, 'cold': 2, 'cancelled': 1})
+
+    def test_the_course_named_is_the_one_they_looked_at_most(self):
+        data = self._c().get('/api/admin/campaigns/winback/').data
+        reader = next(r for r in data['audience'] if r['email'] == 'reader@x.com')
+        self.assertEqual(reader['course'], 'ITNE233')
+
+    def test_the_preview_shows_both_emails_before_anything_is_sent(self):
+        data = self._c().get('/api/admin/campaigns/winback/').data
+        self.assertIn('ITNE233', data['previews']['previewed']['subject'])
+        self.assertIn('free chapters', data['previews']['cold']['html'])
+        self.assertEqual(Campaign.objects.count(), 0)
+        self.assertEqual(DiscountCode.objects.count(), 0)
+
+    def test_only_an_admin_can_see_or_send_it(self):
+        c = APIClient(); c.force_authenticate(self.reader)
+        self.assertEqual(c.get('/api/admin/campaigns/winback/').status_code, 403)
+        self.assertEqual(c.post('/api/admin/campaigns/winback/').status_code, 403)
+
+    # ── the codes ─────────────────────────────────────────────────────────
+
+    def test_every_student_gets_a_code_that_only_they_can_use_once(self):
+        self.assertEqual(self._send().status_code, 201)
+        for r in CampaignRecipient.objects.select_related('code', 'user'):
+            self.assertEqual(r.code.percent, 20)
+            self.assertEqual(r.code.allowed_emails, [r.user.email])
+            self.assertEqual(r.code.max_uses, 1)
+        self.assertEqual(len({r.code.code for r in CampaignRecipient.objects.all()}), 4)
+
+    def test_codes_last_until_the_end_of_the_tenth_day_in_bahrain(self):
+        self._send()
+        until = timezone.localtime(Campaign.objects.get().valid_until)
+        today = timezone.localtime(timezone.now()).date()
+        self.assertEqual(until.date(), today + timedelta(days=10))
+        self.assertEqual((until.hour, until.minute), (23, 59))
+
+    def test_a_code_works_for_its_student_and_nobody_else(self):
+        self._send()
+        code = CampaignRecipient.objects.get(user=self.reader).code.code
+        mine = self._c(self.reader).post('/api/discount/validate/',
+                                         {'code': code, 'note_ids': [self.paid.id]}, format='json')
+        theirs = self._c(self.cold).post('/api/discount/validate/',
+                                         {'code': code, 'note_ids': [self.paid.id]}, format='json')
+        self.assertEqual(mine.status_code, 200, mine.data)
+        self.assertEqual(mine.data['discount'], '0.300')
+        self.assertEqual(theirs.status_code, 400)
+
+    def test_personal_codes_stay_out_of_the_discounts_list(self):
+        DiscountCode.objects.create(code='TERM', percent=10)
+        self._send()
+        rows = self._c().get('/api/admin/discounts/').data
+        rows = rows['results'] if isinstance(rows, dict) else rows
+        self.assertEqual([r['code'] for r in rows], ['TERM'])
+
+    # ── sending ───────────────────────────────────────────────────────────
+
+    def test_emails_go_to_readers_and_cold_but_not_to_whatsapp_leads(self):
+        resp = self._send()
+        self.assertEqual({m['to'] for m in self.sent_messages},
+                         {'reader@x.com', 'cold@x.com', 'free@x.com'})
+        self.assertEqual(resp.data['sent'], 3)
+        self.assertEqual(resp.data['campaign']['stats']['whatsapp'], 1)
+
+    def test_each_email_carries_its_own_code_a_shop_link_and_an_unsubscribe_link(self):
+        self._send()
+        for m in self.sent_messages:
+            code = CampaignRecipient.objects.get(user__email=m['to']).code.code
+            self.assertIn(code, m['html'])
+            self.assertIn(f'?code={code}', m['html'])
+            self.assertIn('/unsubscribe/?t=', m['unsubscribe_url'])
+            self.assertIn(m['unsubscribe_url'], m['html'])
+
+    def test_the_reader_is_told_about_the_course_they_looked_at(self):
+        self._send()
+        m = next(m for m in self.sent_messages if m['to'] == 'reader@x.com')
+        self.assertEqual(m['subject'], '20% off your ITNE233 notes')
+        self.assertIn('ITNE233', m['html'])
+
+    def test_a_double_click_does_not_send_a_second_campaign(self):
+        self._send()
+        again = self._send()
+        self.assertEqual(again.status_code, 409)
+        self.assertEqual(Campaign.objects.count(), 1)
+
+    def test_nobody_is_offered_twice_even_in_a_later_campaign(self):
+        self._send()
+        Campaign.objects.update(created_at=timezone.now() - timedelta(days=30))
+        later = self._send()
+        self.assertEqual(later.status_code, 400)
+        self.assertEqual(Campaign.objects.count(), 1)
+
+    def test_a_failed_email_can_be_sent_again_without_mailing_the_others_twice(self):
+        first = self._send(errors=lambda ms: ['Rate limited' if m['to'] == 'cold@x.com' else ''
+                                              for m in ms])
+        self.assertEqual(first.data['failed'], 1)
+        cid = first.data['campaign']['id']
+        self.assertEqual(first.data['campaign']['stats']['not_emailed'], 1)
+        with patch('api.emails.send_campaign_batch', side_effect=lambda ms: [''] * len(ms)) as send:
+            retry = self._c().post(f'/api/admin/campaigns/{cid}/send/')
+        self.assertEqual([m['to'] for m in send.call_args[0][0]], ['cold@x.com'])
+        self.assertEqual(retry.data['sent'], 1)
+        self.assertEqual(retry.data['campaign']['stats']['not_emailed'], 0)
+
+    def test_without_an_email_key_nothing_crashes_and_every_send_is_marked_failed(self):
+        with self.settings(RESEND_API_KEY=''):
+            resp = self._c().post('/api/admin/campaigns/winback/', {}, format='json')
+        self.assertEqual(resp.status_code, 201)
+        self.assertEqual(resp.data['sent'], 0)
+        self.assertEqual(resp.data['failed'], 3)
+        self.assertTrue(CampaignRecipient.objects.filter(email_error__icontains='not configured').exists())
+
+    def test_the_batch_sender_splits_large_sends_into_hundreds(self):
+        from . import emails
+        msgs = [{'to': f'{i}@x.com', 'subject': 's', 'html': 'h', 'unsubscribe_url': 'u'}
+                for i in range(150)]
+        fake = __import__('types').SimpleNamespace(api_key='', Batch=__import__('types').SimpleNamespace(
+            send=lambda payload: calls.append(len(payload))))
+        calls = []
+        with self.settings(RESEND_API_KEY='k'), patch.dict('sys.modules', {'resend': fake}):
+            out = emails.send_campaign_batch(msgs)
+        self.assertEqual(calls, [100, 50])
+        self.assertEqual(out, [''] * 150)
+
+    # ── unsubscribing ─────────────────────────────────────────────────────
+
+    def test_the_unsubscribe_link_works_without_logging_in(self):
+        self._send()
+        link = next(m['unsubscribe_url'] for m in self.sent_messages if m['to'] == 'cold@x.com')
+        token = link.split('?t=')[1]
+        resp = APIClient().get(f'/api/unsubscribe/?t={token}')
+        self.assertEqual(resp.status_code, 200)
+        self.assertIn(b'will not get offers', resp.content)
+        self.cold.refresh_from_db()
+        self.assertTrue(self.cold.marketing_opt_out)
+
+    def test_mail_apps_can_unsubscribe_with_one_click(self):
+        from .campaigns import unsubscribe_token
+        resp = APIClient().post(f'/api/unsubscribe/?t={unsubscribe_token(self.cold)}')
+        self.assertEqual(resp.status_code, 200)
+        self.cold.refresh_from_db()
+        self.assertTrue(self.cold.marketing_opt_out)
+
+    def test_a_forged_unsubscribe_link_changes_nothing(self):
+        resp = APIClient().get(f'/api/unsubscribe/?t={self.cold.pk}:forged')
+        self.assertEqual(resp.status_code, 400)
+        self.cold.refresh_from_db()
+        self.assertFalse(self.cold.marketing_opt_out)
+
+    def test_someone_who_unsubscribed_is_skipped_by_a_retry_and_by_broadcasts(self):
+        first = self._send(errors=lambda ms: ['x'] * len(ms))
+        self.cold.marketing_opt_out = True; self.cold.save()
+        with patch('api.emails.send_campaign_batch', side_effect=lambda ms: [''] * len(ms)) as send:
+            self._c().post(f"/api/admin/campaigns/{first.data['campaign']['id']}/send/")
+        self.assertNotIn('cold@x.com', [m['to'] for m in send.call_args[0][0]])
+        with patch('api.emails.send_support_email') as mail:
+            self._c().post('/api/admin/broadcast-email/', {'subject': 's', 'message': 'm'}, format='json')
+        self.assertNotIn('cold@x.com', [c.args[0] for c in mail.call_args_list])
+        self.assertIn('reader@x.com', [c.args[0] for c in mail.call_args_list])
+
+    # ── what it earned ────────────────────────────────────────────────────
+
+    def test_a_purchase_with_a_campaign_code_is_counted_as_the_campaigns(self):
+        resp = self._send()
+        code = CampaignRecipient.objects.get(user=self.reader).code
+        order = Order.objects.create(user=self.reader, status='paid', subtotal=Decimal('1.500'),
+                                     discount_code=code.code, discount_amount=Decimal('0.300'),
+                                     total=Decimal('1.200'), paid_at=timezone.now())
+        DiscountRedemption.objects.create(code=code, user=self.reader, order=order)
+        data = self._c().get('/api/admin/campaigns/').data[0]
+        self.assertEqual(data['stats']['buyers'], 1)
+        self.assertEqual(data['stats']['revenue'], '1.200')
+        reader = next(r for r in data['recipients'] if r['email'] == 'reader@x.com')
+        self.assertTrue(reader['used'])
+
+    def test_the_whatsapp_leads_come_with_their_phone_and_code(self):
+        self._send()
+        data = self._c().get('/api/admin/campaigns/').data[0]
+        lead = next(r for r in data['recipients'] if r['segment'] == 'cancelled')
+        self.assertEqual(lead['phone'], '3300 1111')
+        self.assertTrue(lead['code'].startswith('HELLO-'))
+        self.assertIsNone(lead['emailed_at'])

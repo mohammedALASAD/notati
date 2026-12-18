@@ -480,6 +480,21 @@
       return list(data).map(toUser);
     },
 
+    /* Campaigns. The win-back preview shows who it would reach and the two
+       emails; sending makes a personal code each and mails them. */
+    async getWinbackPreview() {
+      return req('GET', '/admin/campaigns/winback/');
+    },
+    async sendWinback() {
+      return req('POST', '/admin/campaigns/winback/', {});
+    },
+    async getCampaigns() {
+      return list(await req('GET', '/admin/campaigns/'));
+    },
+    async sendCampaignRest(id) {
+      return req('POST', `/admin/campaigns/${id}/send/`, {});
+    },
+
     // Everything about one student — contact details, the paid chapters they
     // own, what they spent, their orders and how much they actually read.
     async getUserProfile(id) {

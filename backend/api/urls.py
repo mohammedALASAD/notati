@@ -79,4 +79,8 @@ urlpatterns = [
     path('admin/testimonials/<int:pk>/', views.TestimonialAdminDetailView.as_view(), name='admin-testimonial-detail'),
     path('admin/send-email/',            views.AdminSendEmailView.as_view(),          name='admin-send-email'),
     path('admin/broadcast-email/',       views.AdminBroadcastEmailView.as_view(),     name='admin-broadcast-email'),
+    path('admin/campaigns/',             views.AdminCampaignListView.as_view(),       name='admin-campaigns'),
+    path('admin/campaigns/winback/',     views.AdminWinbackView.as_view(),            name='admin-campaign-winback'),
+    path('admin/campaigns/<int:pk>/send/', views.AdminCampaignSendView.as_view(),     name='admin-campaign-send'),
+    path('unsubscribe/',                 views.UnsubscribeView.as_view(),             name='unsubscribe'),
 ]

@@ -42,6 +42,10 @@ class User(AbstractUser):
     # against their newest paid order, so saying no puts it away for that
     # purchase but a later one asks again.
     review_prompt_dismissed_at = models.DateTimeField(null=True, blank=True)
+    # Said "no more offers" from the link in a campaign email. Marketing mail
+    # (campaigns, broadcasts) skips them; mail about their own orders and
+    # chapters still goes, because that is service, not promotion.
+    marketing_opt_out = models.BooleanField(default=False)
 
     USERNAME_FIELD  = 'email'
     REQUIRED_FIELDS = ['name']
@@ -533,6 +537,58 @@ class DiscountRedemption(models.Model):
 
     def __str__(self):
         return f'{self.user.email} used {self.code.code}'
+
+
+class Campaign(models.Model):
+    """One mailing with an offer attached — today, the win-back email to
+    students who signed up and never bought. Each student it reaches gets a
+    code of their own (see CampaignRecipient), so what the campaign earned is
+    simply what was bought with those codes."""
+    WINBACK = 'winback'
+    KIND_CHOICES = [(WINBACK, 'Win back students who never bought')]
+
+    kind        = models.CharField(max_length=20, choices=KIND_CHOICES, default=WINBACK)
+    percent     = models.PositiveIntegerField(default=20)
+    valid_until = models.DateTimeField()
+    created_by  = models.ForeignKey(User, on_delete=models.SET_NULL, null=True,
+                                    related_name='campaigns_created')
+    created_at  = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['-created_at']
+
+    def __str__(self):
+        return f'{self.get_kind_display()} · {self.created_at:%Y-%m-%d}'
+
+
+class CampaignRecipient(models.Model):
+    """One student a campaign was aimed at, the code made for them, and
+    whether their email went out. A student with a cancelled order is not
+    emailed — the admin messages them on WhatsApp — but still gets a code to
+    quote."""
+    PREVIEWED, COLD, CANCELLED = 'previewed', 'cold', 'cancelled'
+    SEGMENT_CHOICES = [
+        (PREVIEWED, 'Read a free chapter or sample'),
+        (COLD, 'Never opened anything'),
+        (CANCELLED, 'Had an order cancelled'),
+    ]
+
+    campaign    = models.ForeignKey(Campaign, on_delete=models.CASCADE, related_name='recipients')
+    user        = models.ForeignKey(User, on_delete=models.CASCADE, related_name='campaign_entries')
+    segment     = models.CharField(max_length=12, choices=SEGMENT_CHOICES)
+    # The course they looked at most, to name in the email. Blank if none.
+    course      = models.CharField(max_length=200, blank=True)
+    code        = models.OneToOneField(DiscountCode, on_delete=models.SET_NULL, null=True,
+                                       related_name='campaign_recipient')
+    emailed_at  = models.DateTimeField(null=True, blank=True)
+    email_error = models.CharField(max_length=300, blank=True)
+
+    class Meta:
+        unique_together = [('campaign', 'user')]
+        ordering = ['segment', 'user__name']
+
+    def __str__(self):
+        return f'{self.user.email} in {self.campaign}'
 
 
 # ── Cloudinary cleanup signals ─────────────────────────────────────────────────

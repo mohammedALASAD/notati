@@ -8,6 +8,23 @@
 
 const { useState: useStateApp, useEffect: useEffectApp, useCallback: useCallbackApp } = React;
 
+/* ---------- Offer links ----------
+   An offer email links to notati.app/?code=HELLO-XXXXX. Keep the code for
+   checkout (customer.jsx fills it in there), and take it out of the address
+   bar so it is not bookmarked or shared along with the page. Runs before the
+   first render, so it survives the student logging in first. */
+(function rememberOfferCode() {
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const code = (params.get('code') || '').trim().toUpperCase();
+    if (!code) return;
+    if (/^[A-Z0-9-]{3,40}$/.test(code)) localStorage.setItem('notati.pendingCode', code);
+    params.delete('code');
+    const qs = params.toString();
+    history.replaceState(null, '', window.location.pathname + (qs ? '?' + qs : '') + window.location.hash);
+  } catch (e) {}
+})();
+
 /* ---------- Nav definitions ---------- */
 const ADMIN_NAV = [
   { id: 'overview',     label: 'Overview',      icon: 'Dashboard' },
@@ -16,6 +33,7 @@ const ADMIN_NAV = [
   { id: 'users',        label: 'Users',         icon: 'Users' },
   { id: 'orders',       label: 'Orders',        icon: 'Bag'      },
   { id: 'discounts',    label: 'Discounts',     icon: 'Tag'      },
+  { id: 'campaigns',    label: 'Campaigns',     icon: 'Mail'     },
   { id: 'access',       label: 'Unlock access', icon: 'Lock'     },
   { id: 'insights',    label: 'Insights',      icon: 'BarChart' },
   { id: 'testimonials', label: 'Testimonials',  icon: 'Star'    },
@@ -181,6 +199,7 @@ function DashboardShell({ user, role, page, onNav, onLogout, darkMode, onThemeTo
           {isAdmin && current === 'users' && <UsersList topbarSearch={search}/>}
           {isAdmin && current === 'orders' && <OrdersManager/>}
           {isAdmin && current === 'discounts' && <DiscountsManager/>}
+          {isAdmin && current === 'campaigns' && <CampaignsManager/>}
           {isAdmin && current === 'access' && <AccessManager/>}
           {isAdmin && current === 'insights' && <ChapterInsights/>}
           {isAdmin && current === 'testimonials' && <TestimonialsManager/>}

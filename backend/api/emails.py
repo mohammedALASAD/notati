@@ -387,3 +387,129 @@ def send_code_email(to_user, code, purpose):
         'subject': subject,
         'html': _build_html(to_user.name, subject, message),
     })
+
+
+# ── Campaign emails ───────────────────────────────────────────────────────────
+
+def winback_subject(segment, course, percent):
+    """The subject line. Naming the course they looked at beats any slogan."""
+    if segment == 'previewed' and course:
+        return f'{percent}% off your {course} notes'
+    return f'{percent}% off your first Notati notes'
+
+
+def build_winback_html(to_name, segment, course, code, percent, until_text,
+                       shop_url, unsubscribe_url):
+    """The win-back email: why they are hearing from us, their own code, and a
+    way in. Two openings — one for a student who has read something, one for a
+    student who signed up and never opened a page."""
+    first = _esc(to_name.split()[0]) if to_name else 'there'
+    font = "-apple-system,BlinkMacSystemFont,'Segoe UI',Arial,sans-serif"
+    p = f'margin:0 0 16px;font-family:{font};font-size:15px;color:#5C4A3A;line-height:1.8;'
+    if segment == 'previewed' and course:
+        opening = (f'You had a look at our <strong style="color:{_BARK};">{_esc(course)}</strong> '
+                   f'notes a little while ago. If they would help you with your exams, '
+                   f'here is {percent}% off your first order.')
+    elif segment == 'previewed':
+        opening = (f'You had a look at our notes a little while ago. If they would help '
+                   f'you with your exams, here is {percent}% off your first order.')
+    else:
+        opening = ('You signed up to Notati but have not opened any notes yet. Every course '
+                   'has free chapters you can read right now, so you can see whether our '
+                   f'notes suit you first. When you want the rest, here is {percent}% off '
+                   'your first order.')
+    return f'''<!DOCTYPE html>
+<html lang="en" xmlns="http://www.w3.org/1999/xhtml">
+<head>
+  <meta charset="utf-8"/>
+  <meta name="viewport" content="width=device-width,initial-scale=1"/>
+  <meta name="x-apple-disable-message-reformatting"/>
+  <title>{percent}% off, just for you</title>
+</head>
+<body style="margin:0;padding:0;background:{_PAPER};-webkit-font-smoothing:antialiased;">
+  <div style="display:none;max-height:0;overflow:hidden;mso-hide:all;">Your own code, valid until {_esc(until_text)}.&#8203;&#847;&#847;&#847;</div>
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background:{_PAPER};padding:40px 16px;">
+    <tr><td align="center">
+      <table role="presentation" width="600" cellpadding="0" cellspacing="0" border="0" style="max-width:600px;width:100%;">
+        <tr><td align="center" style="padding:0 0 24px;">
+          <span style="font-family:{font};font-size:22px;font-weight:900;letter-spacing:-0.5px;color:{_BARK};">Notati</span>
+        </td></tr>
+        <tr><td style="background:#FFFFFF;border:1px solid rgba(181,160,144,0.40);border-radius:20px;padding:40px 44px;">
+          <h1 style="margin:0 0 20px;font-family:{font};font-size:24px;font-weight:800;color:{_BARK};letter-spacing:-0.3px;line-height:1.2;">{percent}% off, just for you</h1>
+          <p style="{p}">Hi {first},</p>
+          <p style="{p}margin-bottom:24px;">{opening}</p>
+          <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0"
+                 style="background:{_PAPER};border:1px dashed {_SAND};border-radius:14px;margin:0 0 8px;">
+            <tr><td align="center" style="padding:20px 16px 6px;font-family:{font};font-size:12px;font-weight:700;letter-spacing:.12em;color:{_MUTED};">YOUR CODE</td></tr>
+            <tr><td align="center" style="padding:0 16px 8px;font-family:'SFMono-Regular',Menlo,Consolas,monospace;font-size:28px;font-weight:800;letter-spacing:.08em;color:{_BARK};">{_esc(code)}</td></tr>
+            <tr><td align="center" style="padding:0 16px 20px;font-family:{font};font-size:13px;color:{_MUTED};line-height:1.6;">{percent}% off &middot; valid until {_esc(until_text)} &middot; for your account only</td></tr>
+          </table>
+          <table role="presentation" cellpadding="0" cellspacing="0" border="0" style="margin:24px 0 8px;">
+            <tr><td align="center" bgcolor="{_WALNUT}" style="border-radius:999px;">
+              <a href="{shop_url}" target="_blank" style="display:inline-block;font-family:{font};font-size:15px;font-weight:700;color:{_PAPER};text-decoration:none;padding:13px 34px;border-radius:999px;">Browse the notes &rarr;</a>
+            </td></tr>
+          </table>
+          <p style="margin:0 0 22px;font-family:{font};font-size:13px;color:{_MUTED};line-height:1.7;">
+            Opening the site from this button fills in your code at checkout. Or add the chapters you want to your bag and type it in yourself.
+          </p>
+          <hr style="margin:0 0 20px;border:0;border-top:1px solid {_CREAM};" role="presentation"/>
+          <p style="margin:0;font-family:{font};font-size:15px;color:#5C4A3A;line-height:1.7;">
+            Good luck with your exams,<br/><strong style="color:{_BARK};">The Notati Team</strong>
+          </p>
+        </td></tr>
+        <tr><td align="center" style="padding:24px 0 0;">
+          <p style="margin:0 0 4px;font-family:{font};font-size:12px;color:{_MUTED};line-height:1.6;">
+            You are receiving this because you have a Notati account.
+            <a href="{unsubscribe_url}" style="color:{_MUTED};text-decoration:underline;">Stop sending me offers</a>
+          </p>
+          <p style="margin:0;font-family:{font};font-size:12px;color:{_SAND};line-height:1.6;">&copy; Notati &middot; Bahrain</p>
+        </td></tr>
+      </table>
+    </td></tr>
+  </table>
+</body>
+</html>'''
+
+
+def send_campaign_batch(messages):
+    """Send campaign emails and report on each one.
+
+    `messages` is a list of {'to', 'subject', 'html', 'unsubscribe_url'}.
+    Returns a list of error strings in the same order — '' for one that went.
+
+    Unlike the other senders this one waits for an answer, because a campaign
+    has to know who it reached: a student whose email failed can be sent it
+    again without mailing everyone twice. It goes through Resend's batch
+    endpoint, up to 100 messages per call, so 60 students cost one request
+    instead of 60 that would run into the per-second sending limit."""
+    if not messages:
+        return []
+    if not getattr(settings, 'RESEND_API_KEY', ''):
+        return ['Email is not configured on the server (RESEND_API_KEY).'] * len(messages)
+    try:
+        import resend
+    except Exception as exc:                               # pragma: no cover
+        return [f'Email library missing: {exc}'] * len(messages)
+    resend.api_key = settings.RESEND_API_KEY
+    results = []
+    for start in range(0, len(messages), 100):
+        chunk = messages[start:start + 100]
+        payload = [{
+            'from': 'Notati <support@notati.app>',
+            'to': [m['to']],
+            'subject': m['subject'],
+            'html': m['html'],
+            # Lets Gmail and Apple Mail show their own unsubscribe button, and
+            # keeps the mail out of spam folders.
+            'headers': {
+                'List-Unsubscribe': f"<{m['unsubscribe_url']}>",
+                'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click',
+            },
+        } for m in chunk]
+        try:
+            resend.Batch.send(payload)
+            results.extend([''] * len(chunk))
+        except Exception as exc:
+            log.exception('Campaign batch failed: %s', exc)
+            results.extend([str(exc)[:290] or exc.__class__.__name__] * len(chunk))
+    return results

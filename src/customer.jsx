@@ -532,6 +532,16 @@ function NoteDetailsModal({ open, note, bag, pendingNoteIds, onAddToBag, onRemov
 /* ============================================================
    Bag Checkout Modal — shows all bag items + BenefitPay + WhatsApp
    ============================================================ */
+/* A discount code that arrived in a link (an offer email's ?code=...), kept
+   until checkout so the student never has to copy it. See app.jsx. */
+const PENDING_CODE_KEY = 'notati.pendingCode';
+function _pendingCode() {
+  try { return localStorage.getItem(PENDING_CODE_KEY) || ''; } catch (e) { return ''; }
+}
+function _forgetPendingCode() {
+  try { localStorage.removeItem(PENDING_CODE_KEY); } catch (e) {}
+}
+
 function BagCheckoutModal({ open, items, user, onClose, onConfirm }) {
   const [copied,     setCopied]     = useStateC(false);
   const [code,       setCode]       = useStateC('');
@@ -544,7 +554,12 @@ function BagCheckoutModal({ open, items, user, onClose, onConfirm }) {
   const [orderCode,  setOrderCode]  = useStateC('');
   useEffectC(() => {
     if (!open) { setCopied(false); setCode(''); setApplied(null); setCodeErr(''); setChecking(false); setSubmitting(false); setOrderCode(''); }
-    else setOrderCode(NotatiStore.orderCodeFor(items));   // stable per bag contents
+    else {
+      setOrderCode(NotatiStore.orderCodeFor(items));   // stable per bag contents
+      // A code from an offer email: fill it in and apply it straight away.
+      const pending = _pendingCode();
+      if (pending && items && items.length) { setCode(pending); applyCode(pending, true); }
+    }
   }, [open]);
   if (!open || !items || items.length === 0) return null;
 
@@ -554,8 +569,8 @@ function BagCheckoutModal({ open, items, user, onClose, onConfirm }) {
   const discountAmount = applied ? Number(applied.discount) : 0;
   const total = subtotal - discountAmount;
 
-  async function applyCode() {
-    const c = code.trim();
+  async function applyCode(value, fromLink) {
+    const c = (typeof value === 'string' ? value : code).trim();
     if (!c) return;
     setChecking(true); setCodeErr('');
     try {
@@ -568,6 +583,9 @@ function BagCheckoutModal({ open, items, user, onClose, onConfirm }) {
     } catch (e) {
       setApplied(null);
       setCodeErr(e.message || 'This code is not valid.');
+      // A remembered code that does not work here (expired, or someone
+      // else's) is dropped, so it is not tried again at every checkout.
+      if (fromLink) _forgetPendingCode();
     } finally {
       setChecking(false);
     }
@@ -596,6 +614,7 @@ function BagCheckoutModal({ open, items, user, onClose, onConfirm }) {
     if (submitting) return;
     setSubmitting(true);
     const ok = await onConfirm(applied ? applied.code : null, orderCode);
+    if (ok && applied) _forgetPendingCode();   // used: nothing left to remember
     if (!ok) setSubmitting(false);   // on success the modal closes and unmounts
   }
 

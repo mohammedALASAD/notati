@@ -29,7 +29,7 @@ def health(request):
 from .models import (
     User, Course, Note, NoteFile, Access, Upload, UploadFile,
     Testimonial, BagItem, Order, OrderItem, DiscountCode, DiscountRedemption,
-    DownloadLog, Semester,
+    DownloadLog, Semester, Campaign, CampaignRecipient,
 )
 from .serializers import (
     RegisterSerializer, UserSerializer, UserAdminSerializer,
@@ -1718,13 +1718,146 @@ class AdminBroadcastEmailView(APIView):
         if not subject or not message:
             return Response({'detail': 'subject and message are required.'}, status=status.HTTP_400_BAD_REQUEST)
 
-        students = User.objects.filter(role='student', is_active=True).exclude(email='')
+        students = (User.objects.filter(role='student', is_active=True, marketing_opt_out=False)
+                    .exclude(email=''))
         from .emails import send_support_email
         sent = 0
         for s in students:
             send_support_email(s.email, s.name, subject, message)
             sent += 1
         return Response({'detail': f'Broadcast queued to {sent} student{"" if sent == 1 else "s"}.', 'count': sent})
+
+
+# ── Campaigns ─────────────────────────────────────────────────────────────────
+
+def _campaign_json(c, with_recipients=True):
+    from . import campaigns
+    data = {
+        'id': c.id, 'kind': c.kind, 'percent': c.percent,
+        'valid_until': c.valid_until, 'valid_until_text': campaigns.until_text(c.valid_until),
+        'created_at': c.created_at, 'stats': campaigns.stats(c),
+    }
+    if with_recipients:
+        used = set(DiscountRedemption.objects.filter(
+            code__campaign_recipient__campaign=c).exclude(order__status='cancelled')
+            .values_list('code_id', flat=True))
+        data['recipients'] = [{
+            'id': r.user_id, 'name': r.user.name, 'email': r.user.email,
+            'phone': r.user.phone, 'segment': r.segment, 'course': r.course,
+            'code': r.code.code if r.code else '',
+            'emailed_at': r.emailed_at, 'email_error': r.email_error,
+            'opted_out': r.user.marketing_opt_out,
+            'used': bool(r.code_id and r.code_id in used),
+        } for r in c.recipients.select_related('user', 'code')]
+    return data
+
+
+class AdminWinbackView(APIView):
+    """GET: who a win-back campaign would reach now, and the email each kind
+    of student would get. POST: make it — a personal code each — and send."""
+    permission_classes = [IsAdmin]
+
+    def get(self, request):
+        from collections import Counter
+        from . import campaigns, emails
+        audience = campaigns.winback_audience()
+        until = campaigns.until_text(campaigns.winback_valid_until())
+        counts = Counter(r['segment'] for r in audience)
+        previews = {}
+        for seg in (CampaignRecipient.PREVIEWED, CampaignRecipient.COLD):
+            sample = next((r for r in audience if r['segment'] == seg), None)
+            if sample:
+                previews[seg] = {
+                    'to': sample['user'].name,
+                    'subject': emails.winback_subject(seg, sample['course'], campaigns.WINBACK_PERCENT),
+                    'html': emails.build_winback_html(
+                        sample['user'].name, seg, sample['course'], 'HELLO-XXXXX',
+                        campaigns.WINBACK_PERCENT, until, '#', '#'),
+                }
+        return Response({
+            'percent': campaigns.WINBACK_PERCENT, 'days': campaigns.WINBACK_DAYS,
+            'valid_until_text': until,
+            'counts': {k: counts.get(k, 0) for k in ('previewed', 'cold', 'cancelled')},
+            'total': len(audience), 'opted_out': campaigns.opted_out_count(),
+            'audience': [{'id': r['user'].pk, 'name': r['user'].name, 'email': r['user'].email,
+                          'phone': r['user'].phone, 'segment': r['segment'],
+                          'course': r['course']} for r in audience],
+            'previews': previews,
+        })
+
+    def post(self, request):
+        from . import campaigns
+        # A double click must not make a second campaign a moment later.
+        if Campaign.objects.filter(kind=Campaign.WINBACK,
+                                   created_at__gte=timezone.now() - timedelta(minutes=2)).exists():
+            return Response({'detail': 'A campaign was just sent. Give it a minute, then refresh.'},
+                            status=status.HTTP_409_CONFLICT)
+        campaign = campaigns.create_winback(request.user)
+        if campaign is None:
+            return Response({'detail': 'Everyone in this group has already had the offer.'},
+                            status=status.HTTP_400_BAD_REQUEST)
+        result = campaigns.send_pending(campaign)
+        return Response({**result, 'campaign': _campaign_json(campaign)},
+                        status=status.HTTP_201_CREATED)
+
+
+class AdminCampaignListView(APIView):
+    permission_classes = [IsAdmin]
+
+    def get(self, request):
+        return Response([_campaign_json(c) for c in Campaign.objects.all()])
+
+
+class AdminCampaignSendView(APIView):
+    """Send the campaign email to whoever has not had it yet — after a failure,
+    the rest. Never mails anyone twice."""
+    permission_classes = [IsAdmin]
+
+    def post(self, request, pk):
+        from . import campaigns
+        campaign = get_object_or_404(Campaign, pk=pk)
+        result = campaigns.send_pending(campaign)
+        return Response({**result, 'campaign': _campaign_json(campaign)})
+
+
+_UNSUB_PAGE = """<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+<title>{title}</title>
+<style>body{{font:16px/1.6 -apple-system,system-ui,sans-serif;color:#3b2f2a;background:#fbf7f3;
+margin:0;padding:56px 24px;text-align:center}}h1{{font-size:22px;margin:0 0 8px}}p{{margin:0 0 22px;color:#6b5f58}}
+a{{display:inline-block;padding:10px 22px;border-radius:999px;background:#5c4033;color:#fbf7f3;text-decoration:none;font-weight:700}}</style>
+<h1>{title}</h1><p>{body}</p><a href="{site}">Back to Notati</a>"""
+
+
+class UnsubscribeView(APIView):
+    """The 'Stop sending me offers' link in campaign emails. A GET from the
+    link and a one-click POST from the mail app both work. Mail about the
+    student's own orders and chapters is not affected."""
+    permission_classes = [AllowAny]
+    authentication_classes = []
+
+    def _handle(self, request):
+        from . import campaigns
+        site = getattr(settings, 'SITE_URL', '') or 'https://notati.app'
+        user = campaigns.user_from_unsubscribe_token(request.query_params.get('t'))
+        if user is None:
+            page = _UNSUB_PAGE.format(title='This link did not work',
+                                      body='It may have been copied incompletely. '
+                                           'Reply to any Notati email and we will take you off the list.',
+                                      site=site)
+            return HttpResponse(page, status=400)
+        if not user.marketing_opt_out:
+            user.marketing_opt_out = True
+            user.save(update_fields=['marketing_opt_out'])
+        page = _UNSUB_PAGE.format(title='You will not get offers from us again',
+                                  body='We will still email you about your own orders and chapters.',
+                                  site=site)
+        return HttpResponse(page)
+
+    def get(self, request):
+        return self._handle(request)
+
+    def post(self, request):
+        return self._handle(request)
 
 
 # ── Discount codes ────────────────────────────────────────────────────────────
@@ -1758,7 +1891,9 @@ class DiscountValidateView(APIView):
 
 
 class AdminDiscountListCreateView(generics.ListCreateAPIView):
-    queryset = DiscountCode.objects.all()
+    # A campaign makes one code per student; those are listed with their
+    # campaign, or this list would drown in sixty near-identical rows.
+    queryset = DiscountCode.objects.filter(campaign_recipient__isnull=True)
     serializer_class = DiscountCodeSerializer
     permission_classes = [IsAdmin]
 

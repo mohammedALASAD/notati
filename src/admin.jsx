@@ -3914,4 +3914,311 @@ function DiscountsManager() {
   );
 }
 
-Object.assign(window, { AdminDashboard, ContentInbox, UploadNoteModal, NotesManager, UsersList, OrdersManager, DiscountsManager, AccessManager, TestimonialsManager, ChapterInsights });
+/* ============================================================
+   Campaigns — email offers, a personal code per student
+   ============================================================ */
+const _SEGMENT_LABEL = {
+  previewed: 'Read a chapter',
+  cold:      'Never opened',
+  cancelled: 'Cancelled order',
+};
+
+/* A wa.me link for a Bahraini number as students type it: '3300 1111',
+   '+973 3300 1111' or '0097333001111'. Null when there is no usable number. */
+function _waLink(phone, text) {
+  let d = String(phone || '').replace(/\D/g, '');
+  if (d.startsWith('00')) d = d.slice(2);
+  if (d.length === 8) d = '973' + d;
+  if (d.length < 10) return null;
+  return `https://wa.me/${d}?text=${encodeURIComponent(text)}`;
+}
+
+function _waMessage(r, c) {
+  const first = (r.name || '').split(' ')[0] || 'there';
+  return `Hi ${first}, it's Notati. I saw your order didn't go through. If you still want the notes, `
+       + `here's ${c.percent}% off just for you: ${r.code} (valid until ${c.valid_until_text}). `
+       + `Any questions, just reply here.`;
+}
+
+function WinbackComposer({ onSent }) {
+  const { toast } = useToast();
+  const [data,    setData]    = useStateAd(null);
+  const [loading, setLoading] = useStateAd(true);
+  const [tab,     setTab]     = useStateAd('previewed');
+  const [showAll, setShowAll] = useStateAd(false);
+  const [busy,    setBusy]    = useStateAd(false);
+
+  function load() {
+    setLoading(true);
+    NotatiAPI.getWinbackPreview()
+      .then(d => { setData(d); if (!d.previews.previewed && d.previews.cold) setTab('cold'); })
+      .catch(e => toast.error('Could not load the campaign', e.message))
+      .finally(() => setLoading(false));
+  }
+  useEffectAd(load, []);
+
+  if (loading) return <PageLoader rows={4}/>;
+  if (!data) return null;
+
+  const emailCount = data.counts.previewed + data.counts.cold;
+  const preview = data.previews[tab];
+
+  async function send() {
+    if (!window.confirm(`Email ${emailCount} student${emailCount !== 1 ? 's' : ''} now, each with their own `
+                        + `${data.percent}% code? This cannot be undone.`)) return;
+    setBusy(true);
+    try {
+      const res = await NotatiAPI.sendWinback();
+      if (res.failed) toast.error(`${res.sent} sent, ${res.failed} failed`,
+                                  'Open the campaign below to send the rest.');
+      else toast.success('Campaign sent', `${res.sent} student${res.sent !== 1 ? 's' : ''} emailed.`);
+      onSent && onSent();
+      load();
+    } catch (e) {
+      toast.error('Could not send', e.message);
+    } finally { setBusy(false); }
+  }
+
+  return (
+    <section className="panel">
+      <div className="panel-head" style={{ flexWrap: 'wrap', gap: 12 }}>
+        <div>
+          <h3 style={{ margin: 0 }}>Win back students who never bought</h3>
+          <p style={{ margin: '4px 0 0', fontSize: 13, color: 'var(--fg-3)' }}>
+            {data.percent}% off their first order · valid until {data.valid_until_text} ·
+            a personal code each, for their account only, one use.
+          </p>
+        </div>
+      </div>
+      <div className="panel-body">
+        {data.total === 0 ? (
+          <EmptyState title="Nobody left to win back"
+                      message="Every student who never bought has already had this offer, or asked not to get offers."/>
+        ) : (
+          <>
+            <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap' }}>
+              <UserPageStat label="Read a chapter" value={String(data.counts.previewed)}
+                            color="var(--notati-walnut)" sub="email names the course they looked at"/>
+              <UserPageStat label="Never opened" value={String(data.counts.cold)}
+                            color="var(--notati-amber)" sub="email points to the free chapters"/>
+              <UserPageStat label="Cancelled order" value={String(data.counts.cancelled)}
+                            color="var(--notati-forest)" sub="not emailed: WhatsApp them yourself"/>
+            </div>
+            {data.opted_out > 0 && (
+              <p style={{ fontSize: 12, color: 'var(--fg-3)', margin: '10px 0 0' }}>
+                {data.opted_out} student{data.opted_out !== 1 ? 's have' : ' has'} asked not to get offers and {data.opted_out !== 1 ? 'are' : 'is'} left out.
+              </p>
+            )}
+
+            <UserPageSection title="The email" note="exactly as a student will see it, with a sample code">
+              <div className="filters" style={{ margin: '0 0 10px' }}>
+                {[['previewed', 'Read a chapter'], ['cold', 'Never opened']].map(([id, label]) => (
+                  <button key={id} disabled={!data.previews[id]}
+                          className={`btn btn-sm ${tab === id ? 'btn-primary' : 'btn-soft'}`}
+                          onClick={() => setTab(id)}>{label}</button>
+                ))}
+              </div>
+              {preview ? (
+                <div>
+                  <div style={{ fontSize: 13, color: 'var(--fg-2)', marginBottom: 8 }}>
+                    <strong>Subject:</strong> {preview.subject}
+                    <span style={{ color: 'var(--fg-3)' }}> · to {preview.to}</span>
+                  </div>
+                  <iframe title="Email preview" srcDoc={preview.html} sandbox=""
+                          style={{ width: '100%', height: 640, border: '1px solid var(--border-1)',
+                                   borderRadius: 'var(--r-5)', background: '#FBF7F3' }}/>
+                </div>
+              ) : <p style={{ fontSize: 13, color: 'var(--fg-3)' }}>Nobody in this group.</p>}
+            </UserPageSection>
+
+            <UserPageSection title={`Who gets it (${data.total})`}>
+              <button className="btn btn-soft btn-sm" onClick={() => setShowAll(v => !v)}>
+                {showAll ? 'Hide the list' : `Show all ${data.total}`}
+              </button>
+              {showAll && (
+                <div className="scroll-table" style={{ marginTop: 10 }}>
+                  <table className="tbl">
+                    <thead><tr><th>Name</th><th>Email</th><th>Group</th><th>Course they looked at</th></tr></thead>
+                    <tbody>
+                      {data.audience.map(r => (
+                        <tr key={r.id}>
+                          <td data-l="Name">{r.name}</td>
+                          <td data-l="Email" style={{ color: 'var(--fg-2)' }}>{r.email}</td>
+                          <td data-l="Group"><span className="tag tag-soft">{_SEGMENT_LABEL[r.segment]}</span></td>
+                          <td data-l="Course" style={{ color: 'var(--fg-2)' }}>{r.course || '—'}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </UserPageSection>
+
+            <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap', marginTop: 22 }}>
+              <button className="btn btn-primary" onClick={send} disabled={busy || emailCount === 0}>
+                <Icons.Mail size={16}/> {busy ? 'Sending…' : `Send to ${emailCount} student${emailCount !== 1 ? 's' : ''}`}
+              </button>
+              {data.counts.cancelled > 0 && (
+                <span style={{ fontSize: 12, color: 'var(--fg-3)' }}>
+                  The {data.counts.cancelled} with a cancelled order get a code too; you will find
+                  their WhatsApp links in the campaign once it is sent.
+                </span>
+              )}
+            </div>
+          </>
+        )}
+      </div>
+    </section>
+  );
+}
+
+function CampaignCard({ campaign, onChange }) {
+  const { toast } = useToast();
+  const [open, setOpen] = useStateAd(false);
+  const [busy, setBusy] = useStateAd(false);
+  const c = campaign, st = c.stats;
+  const leads = c.recipients.filter(r => r.segment === 'cancelled');
+
+  async function sendRest() {
+    setBusy(true);
+    try {
+      const res = await NotatiAPI.sendCampaignRest(c.id);
+      if (res.failed) toast.error(`${res.sent} sent, ${res.failed} still failing`, 'Try again in a minute.');
+      else toast.success('Sent', `${res.sent} more student${res.sent !== 1 ? 's' : ''} emailed.`);
+      onChange && onChange();
+    } catch (e) { toast.error('Could not send', e.message); }
+    finally { setBusy(false); }
+  }
+
+  const status = r => r.segment === 'cancelled' ? 'WhatsApp'
+                    : r.opted_out ? 'Unsubscribed'
+                    : r.emailed_at ? 'Emailed'
+                    : r.email_error ? 'Not sent' : 'Waiting';
+
+  return (
+    <section className="panel" style={{ marginTop: 16 }}>
+      <div className="panel-head" style={{ flexWrap: 'wrap', gap: 8 }}>
+        <div>
+          <h3 style={{ margin: 0 }}>Win-back · sent {fmtDate(c.created_at)}</h3>
+          <p style={{ margin: '4px 0 0', fontSize: 13, color: 'var(--fg-3)' }}>
+            {c.percent}% off · codes valid until {c.valid_until_text}
+          </p>
+        </div>
+      </div>
+      <div className="panel-body">
+        <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap' }}>
+          <UserPageStat label="Emailed" value={String(st.emailed)}
+                        sub={st.not_emailed ? `${st.not_emailed} not reached yet` : `of ${st.recipients - st.whatsapp} by email`}/>
+          <UserPageStat label="Bought" value={String(st.buyers)} color="var(--notati-forest)"
+                        sub={st.orders_pending ? `${st.orders_pending} order${st.orders_pending !== 1 ? 's' : ''} waiting for payment` : 'with their code'}/>
+          <UserPageStat label="Revenue" value={`BD ${st.revenue}`} color="var(--notati-walnut)"
+                        sub="paid orders, after the discount"/>
+          <UserPageStat label="Unsubscribed" value={String(st.unsubscribed)} sub="asked for no more offers"/>
+        </div>
+
+        {st.not_emailed > 0 && (
+          <div style={{ marginTop: 14, padding: '10px 14px', borderRadius: 'var(--r-4)',
+                        background: 'rgba(176, 58, 58, .08)', display: 'flex', alignItems: 'center',
+                        gap: 12, flexWrap: 'wrap', fontSize: 13 }}>
+            <span style={{ color: 'var(--notati-crimson)', fontWeight: 600 }}>
+              {st.not_emailed} email{st.not_emailed !== 1 ? 's' : ''} did not go out.
+            </span>
+            <button className="btn btn-soft btn-sm" onClick={sendRest} disabled={busy}>
+              {busy ? 'Sending…' : `Send to the ${st.not_emailed} not reached`}
+            </button>
+            <span style={{ color: 'var(--fg-3)' }}>Nobody already emailed is mailed again.</span>
+          </div>
+        )}
+
+        {leads.length > 0 && (
+          <UserPageSection title="Message these on WhatsApp" note="their order was cancelled: they were close to buying">
+            <div className="scroll-table">
+              <table className="tbl">
+                <thead><tr><th>Name</th><th>Phone</th><th>Their code</th><th></th></tr></thead>
+                <tbody>
+                  {leads.map(r => {
+                    const link = _waLink(r.phone, _waMessage(r, c));
+                    return (
+                      <tr key={r.id}>
+                        <td data-l="Name">{r.name}{r.used && <span className="tag" style={{ marginLeft: 8, background: 'rgba(122,155,107,.18)', color: 'var(--notati-forest)' }}>Used</span>}</td>
+                        <td data-l="Phone" style={{ color: 'var(--fg-2)' }}>{r.phone || '—'}</td>
+                        <td data-l="Code"><code>{r.code}</code></td>
+                        <td data-l="">
+                          {link ? (
+                            <a className="btn btn-primary btn-sm" href={link} target="_blank" rel="noopener">
+                              Open WhatsApp
+                            </a>
+                          ) : <span style={{ fontSize: 12, color: 'var(--fg-3)' }}>No phone: email {r.email}</span>}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </UserPageSection>
+        )}
+
+        <UserPageSection title={`Everyone in it (${c.recipients.length})`}>
+          <button className="btn btn-soft btn-sm" onClick={() => setOpen(v => !v)}>
+            {open ? 'Hide the list' : 'Show the list'}
+          </button>
+          {open && (
+            <div className="scroll-table" style={{ marginTop: 10 }}>
+              <table className="tbl">
+                <thead><tr><th>Name</th><th>Group</th><th>Code</th><th>Status</th><th>Used</th></tr></thead>
+                <tbody>
+                  {c.recipients.map(r => (
+                    <tr key={r.id}>
+                      <td data-l="Name">{r.name}<div style={{ fontSize: 12, color: 'var(--fg-3)' }}>{r.email}</div></td>
+                      <td data-l="Group"><span className="tag tag-soft">{_SEGMENT_LABEL[r.segment]}</span></td>
+                      <td data-l="Code"><code>{r.code}</code></td>
+                      <td data-l="Status" title={r.email_error || ''}
+                          style={{ color: status(r) === 'Not sent' ? 'var(--notati-crimson)' : 'var(--fg-2)' }}>
+                        {status(r)}
+                      </td>
+                      <td data-l="Used">{r.used ? '✓' : ''}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </UserPageSection>
+      </div>
+    </section>
+  );
+}
+
+function CampaignsManager() {
+  const { toast } = useToast();
+  const [campaigns, setCampaigns] = useStateAd([]);
+  const [loading,   setLoading]   = useStateAd(true);
+  const [version,   setVersion]   = useStateAd(0);
+
+  useEffectAd(() => {
+    setLoading(true);
+    NotatiAPI.getCampaigns()
+      .then(setCampaigns)
+      .catch(e => toast.error('Could not load campaigns', e.message))
+      .finally(() => setLoading(false));
+  }, [version]);
+  const refresh = () => setVersion(v => v + 1);
+
+  return (
+    <div>
+      <div className="page-head">
+        <div className="ttl">
+          <h1>Campaigns</h1>
+          <p className="sub">Offers sent by email, each student with a code of their own, so you can see exactly what each one brought in.</p>
+        </div>
+      </div>
+      <WinbackComposer key={`c-${version}`} onSent={refresh}/>
+      {loading ? <PageLoader rows={2}/> : campaigns.map(c => (
+        <CampaignCard key={c.id} campaign={c} onChange={refresh}/>
+      ))}
+    </div>
+  );
+}
+
+Object.assign(window, { AdminDashboard, ContentInbox, UploadNoteModal, NotesManager, UsersList, OrdersManager, DiscountsManager, AccessManager, TestimonialsManager, ChapterInsights, CampaignsManager });
