@@ -398,33 +398,93 @@ def winback_subject(segment, course, percent):
     return f'{percent}% off your first Notati notes'
 
 
+def offer_subject(kind, segment, course, detail, percent):
+    """The subject line of one campaign's email."""
+    if kind == 'lapsed':
+        return f'Welcome back: {percent}% off your notes this semester'
+    if kind == 'finish' and course:
+        return f'{percent}% off the rest of {course}'
+    if kind == 'loyal':
+        return f'A thank-you from Notati: {percent}% off'
+    if kind == 'reviewer':
+        return f'Thank you for your review: {percent}% off'
+    if kind == 'semester':
+        return f'New semester: {percent}% off your notes'
+    return winback_subject(segment, course, percent)
+
+
+def _offer_opening(kind, segment, course, detail, percent):
+    """The paragraph that says why this student is hearing from us."""
+    c = f'<strong style="color:{_BARK};">{_esc(course)}</strong>' if course else ''
+    if kind == 'lapsed':
+        used = f'You used Notati for {c} before. ' if c else 'You have used Notati notes before. '
+        return (used + 'The notes for this semester are up, and here is '
+                f'{percent}% off your next order.')
+    if kind == 'finish':
+        have, _, total = (detail or '').partition(' of ')
+        if c and have and total:
+            return (f'You have {_esc(have)} of the {_esc(total)} chapters of {c}. '
+                    f'Here is {percent}% off to get the rest before your exams.')
+        return f'Here is {percent}% off the chapters you do not have yet, before your exams.'
+    if kind == 'loyal':
+        return ('You are one of the students who keep coming back to Notati, and we wanted '
+                f'to say thank you. Here is {percent}% off your next order.')
+    if kind == 'reviewer':
+        return ('Thank you for taking the time to write a review. It helps other students '
+                'decide, and it helps us make better notes. Here is '
+                f'{percent}% off your next order.')
+    if kind == 'semester':
+        return ('A new semester has started and the notes are ready. Here is '
+                f'{percent}% off your next order, so you start the semester prepared.')
+    # The win-back: two openings — a student who has read something, and a
+    # student who signed up and never opened a page.
+    if segment == 'previewed' and course:
+        return (f'You had a look at our {c} notes a little while ago. If they would help '
+                f'you with your exams, here is {percent}% off your first order.')
+    if segment == 'previewed':
+        return ('You had a look at our notes a little while ago. If they would help '
+                f'you with your exams, here is {percent}% off your first order.')
+    return ('You signed up to Notati but have not opened any notes yet. Every course '
+            'has free chapters you can read right now, so you can see whether our '
+            f'notes suit you first. When you want the rest, here is {percent}% off '
+            'your first order.')
+
+
+_OFFER_HEADING = {
+    'lapsed':   'Welcome back',
+    'finish':   'Finish your course',
+    'loyal':    'Thank you',
+    'reviewer': 'Thank you for your review',
+    'semester': 'A new semester',
+}
+
+
 def build_winback_html(to_name, segment, course, code, percent, until_text,
                        shop_url, unsubscribe_url):
-    """The win-back email: why they are hearing from us, their own code, and a
-    way in. Two openings — one for a student who has read something, one for a
-    student who signed up and never opened a page."""
+    """The win-back email (students who never bought)."""
+    return build_offer_html('winback', to_name, segment, course, '', code, percent,
+                            until_text, shop_url, unsubscribe_url)
+
+
+def build_offer_html(kind, to_name, segment, course, detail, code, percent, until_text,
+                     shop_url, unsubscribe_url):
+    """A campaign email: why they are hearing from us, their own code, and a
+    way in. Every campaign shares the layout; only the heading and the
+    opening paragraph differ."""
     first = _esc(to_name.split()[0]) if to_name else 'there'
     font = "-apple-system,BlinkMacSystemFont,'Segoe UI',Arial,sans-serif"
     p = f'margin:0 0 16px;font-family:{font};font-size:15px;color:#5C4A3A;line-height:1.8;'
-    if segment == 'previewed' and course:
-        opening = (f'You had a look at our <strong style="color:{_BARK};">{_esc(course)}</strong> '
-                   f'notes a little while ago. If they would help you with your exams, '
-                   f'here is {percent}% off your first order.')
-    elif segment == 'previewed':
-        opening = (f'You had a look at our notes a little while ago. If they would help '
-                   f'you with your exams, here is {percent}% off your first order.')
-    else:
-        opening = ('You signed up to Notati but have not opened any notes yet. Every course '
-                   'has free chapters you can read right now, so you can see whether our '
-                   f'notes suit you first. When you want the rest, here is {percent}% off '
-                   'your first order.')
+    opening = _offer_opening(kind, segment, course, detail, percent)
+    heading = _OFFER_HEADING.get(kind, f'{percent}% off, just for you')
+    if kind in _OFFER_HEADING:
+        heading = f'{heading}: {percent}% off'
     return f'''<!DOCTYPE html>
 <html lang="en" xmlns="http://www.w3.org/1999/xhtml">
 <head>
   <meta charset="utf-8"/>
   <meta name="viewport" content="width=device-width,initial-scale=1"/>
   <meta name="x-apple-disable-message-reformatting"/>
-  <title>{percent}% off, just for you</title>
+  <title>{_esc(heading)}</title>
 </head>
 <body style="margin:0;padding:0;background:{_PAPER};-webkit-font-smoothing:antialiased;">
   <div style="display:none;max-height:0;overflow:hidden;mso-hide:all;">Your own code, valid until {_esc(until_text)}.&#8203;&#847;&#847;&#847;</div>
@@ -435,7 +495,7 @@ def build_winback_html(to_name, segment, course, code, percent, until_text,
           <span style="font-family:{font};font-size:22px;font-weight:900;letter-spacing:-0.5px;color:{_BARK};">Notati</span>
         </td></tr>
         <tr><td style="background:#FFFFFF;border:1px solid rgba(181,160,144,0.40);border-radius:20px;padding:40px 44px;">
-          <h1 style="margin:0 0 20px;font-family:{font};font-size:24px;font-weight:800;color:{_BARK};letter-spacing:-0.3px;line-height:1.2;">{percent}% off, just for you</h1>
+          <h1 style="margin:0 0 20px;font-family:{font};font-size:24px;font-weight:800;color:{_BARK};letter-spacing:-0.3px;line-height:1.2;">{_esc(heading)}</h1>
           <p style="{p}">Hi {first},</p>
           <p style="{p}margin-bottom:24px;">{opening}</p>
           <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0"

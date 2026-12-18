@@ -3940,84 +3940,211 @@ function _waMessage(r, c) {
        + `Any questions, just reply here.`;
 }
 
-function WinbackComposer({ onSent }) {
+const _YEAR_LABEL = { 1: 'Year 1', 2: 'Year 2', 3: 'Year 3', 4: 'Year 4', unknown: 'Year unknown' };
+
+/* Who a past campaign was narrowed to, in words: 'Year 2, Year 3 · College of Law'. */
+function _filtersText(f) {
+  if (!f) return '';
+  const parts = [];
+  if (f.years && f.years.length) parts.push(f.years.map(y => _YEAR_LABEL[y] || y).join(', '));
+  if (f.colleges && f.colleges.length) parts.push(f.colleges.map(c => c || 'No college').join(', '));
+  if (f.skip_previous) parts.push('new students only');
+  return parts.join(' · ');
+}
+
+/* A toggle chip: one year or one college, with how many students it holds. */
+function FilterChip({ on, label, n, onClick }) {
+  return (
+    <button type="button" onClick={onClick}
+            className={`btn btn-sm ${on ? 'btn-primary' : 'btn-soft'}`}
+            style={{ gap: 6 }}>
+      {label}<span style={{ opacity: .7, fontWeight: 600 }}>{n}</span>
+    </button>
+  );
+}
+
+/* One ready-made campaign: the offer (changeable), who it reaches right now,
+   the email as students will see it, and the Send button. The group is worked
+   out by the server on every change, from the live data. */
+function CampaignComposer({ kind, onSent, onClose }) {
   const { toast } = useToast();
-  const [data,    setData]    = useStateAd(null);
-  const [loading, setLoading] = useStateAd(true);
-  const [tab,     setTab]     = useStateAd('previewed');
-  const [showAll, setShowAll] = useStateAd(false);
-  const [busy,    setBusy]    = useStateAd(false);
+  const [data,     setData]     = useStateAd(null);
+  const [error,    setError]    = useStateAd('');
+  const [loading,  setLoading]  = useStateAd(true);
+  const [percent,  setPercent]  = useStateAd('');
+  const [days,     setDays]     = useStateAd('');
+  const [years,    setYears]    = useStateAd([]);
+  const [colleges, setColleges] = useStateAd([]);
+  const [skipPrev, setSkipPrev] = useStateAd(false);
+  const [tab,      setTab]      = useStateAd(null);
+  const [showAll,  setShowAll]  = useStateAd(false);
+  const [busy,     setBusy]     = useStateAd(false);
 
-  function load() {
+  const opts = { percent, days, years, colleges, skip_previous: skipPrev };
+  const optsKey = JSON.stringify(opts);
+
+  useEffectAd(() => {
+    let live = true;
     setLoading(true);
-    NotatiAPI.getWinbackPreview()
-      .then(d => { setData(d); if (!d.previews.previewed && d.previews.cold) setTab('cold'); })
-      .catch(e => toast.error('Could not load the campaign', e.message))
-      .finally(() => setLoading(false));
+    // Typing '25' fires twice; wait for the pause.
+    const t = setTimeout(() => {
+      NotatiAPI.getCampaignPreview(kind, opts)
+        .then(d => {
+          if (!live) return;
+          setData(d); setError('');
+          if (percent === '') setPercent(String(d.percent));
+          if (days === '') setDays(String(d.days));
+        })
+        .catch(e => live && setError(e.message || 'Could not load the campaign.'))
+        .finally(() => live && setLoading(false));
+    }, data ? 350 : 0);
+    return () => { live = false; clearTimeout(t); };
+  }, [kind, optsKey]);
+
+  if (!data) {
+    return error
+      ? <section className="panel"><div className="panel-body"><p style={{ color: 'var(--notati-crimson)' }}>{error}</p></div></section>
+      : <PageLoader rows={4}/>;
   }
-  useEffectAd(load, []);
 
-  if (loading) return <PageLoader rows={4}/>;
-  if (!data) return null;
-
-  const emailCount = data.counts.previewed + data.counts.cold;
-  const preview = data.previews[tab];
+  const isWinback = kind === 'winback';
+  const whatsapp = isWinback ? data.counts.cancelled : 0;
+  const emailCount = data.total - whatsapp;
+  const previewKeys = Object.keys(data.previews);
+  const shownTab = previewKeys.includes(tab) ? tab : previewKeys[0];
+  const preview = shownTab ? data.previews[shownTab] : null;
+  const facts = data.facts;
+  const yearKeys = ['1', '2', '3', '4', 'unknown'].filter(k => facts.years[k]);
+  const collegeKeys = Object.keys(facts.colleges).sort((a, b) => facts.colleges[b] - facts.colleges[a]);
+  const toggle = (list, set, v) => set(list.includes(v) ? list.filter(x => x !== v) : [...list, v]);
+  const segLabel = { previewed: 'Read a chapter', cold: 'Never opened', main: 'The email' };
 
   async function send() {
     if (!window.confirm(`Email ${emailCount} student${emailCount !== 1 ? 's' : ''} now, each with their own `
-                        + `${data.percent}% code? This cannot be undone.`)) return;
+                        + `${data.percent}% code valid until ${data.valid_until_text}? This cannot be undone.`)) return;
     setBusy(true);
     try {
-      const res = await NotatiAPI.sendWinback();
+      const res = await NotatiAPI.sendCampaign(kind, {
+        percent: Number(percent), days: Number(days),
+        years: years.map(y => (y === 'unknown' ? y : Number(y))), colleges,
+        skip_previous: skipPrev,
+      });
       if (res.failed) toast.error(`${res.sent} sent, ${res.failed} failed`,
                                   'Open the campaign below to send the rest.');
       else toast.success('Campaign sent', `${res.sent} student${res.sent !== 1 ? 's' : ''} emailed.`);
       onSent && onSent();
-      load();
     } catch (e) {
       toast.error('Could not send', e.message);
     } finally { setBusy(false); }
   }
 
+  const label = { fontSize: 12, fontWeight: 600, color: 'var(--fg-2)', display: 'block', marginBottom: 6 };
+
   return (
-    <section className="panel">
-      <div className="panel-head" style={{ flexWrap: 'wrap', gap: 12 }}>
+    <section className="panel" style={{ marginTop: 16 }}>
+      <div className="panel-head" style={{ flexWrap: 'wrap', gap: 12, justifyContent: 'space-between' }}>
         <div>
-          <h3 style={{ margin: 0 }}>Win back students who never bought</h3>
+          <h3 style={{ margin: 0 }}>{data.title}</h3>
           <p style={{ margin: '4px 0 0', fontSize: 13, color: 'var(--fg-3)' }}>
-            {data.percent}% off their first order · valid until {data.valid_until_text} ·
-            a personal code each, for their account only, one use.
+            {data.who} A personal code each, for their account only, one use.
           </p>
         </div>
+        <button className="btn btn-soft btn-sm" onClick={onClose}>Close</button>
       </div>
       <div className="panel-body">
-        {data.total === 0 ? (
-          <EmptyState title="Nobody left to win back"
-                      message="Every student who never bought has already had this offer, or asked not to get offers."/>
-        ) : (
-          <>
-            <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap' }}>
+        {/* The offer */}
+        <div style={{ display: 'flex', gap: 16, flexWrap: 'wrap', alignItems: 'flex-end' }}>
+          <div>
+            <label style={label}>Discount</label>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+              <input className="form-input" type="number" min="1" max="90" value={percent}
+                     onChange={e => setPercent(e.target.value)} style={{ width: 84 }}/>
+              <span style={{ color: 'var(--fg-3)' }}>% off</span>
+            </div>
+          </div>
+          <div>
+            <label style={label}>Valid for</label>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+              <input className="form-input" type="number" min="1" max="60" value={days}
+                     onChange={e => setDays(e.target.value)} style={{ width: 84 }}/>
+              <span style={{ color: 'var(--fg-3)' }}>days · until {data.valid_until_text}</span>
+            </div>
+          </div>
+          {(String(data.default_percent) !== percent || String(data.default_days) !== days) && (
+            <button className="btn btn-soft btn-sm"
+                    onClick={() => { setPercent(String(data.default_percent)); setDays(String(data.default_days)); }}>
+              Back to {data.default_percent}% · {data.default_days} days
+            </button>
+          )}
+        </div>
+        {error && <p style={{ color: 'var(--notati-crimson)', fontSize: 13, margin: '10px 0 0' }}>{error}</p>}
+
+        {/* Who */}
+        <UserPageSection title="Who" note={`${facts.all} student${facts.all !== 1 ? 's' : ''} match right now. Tap to narrow; nothing ticked means everyone.`}>
+          {yearKeys.length > 0 && (
+            <div className="filters" style={{ margin: '0 0 8px', flexWrap: 'wrap' }}>
+              {yearKeys.map(k => (
+                <FilterChip key={k} label={_YEAR_LABEL[k]} n={facts.years[k]}
+                            on={years.includes(k)} onClick={() => toggle(years, setYears, k)}/>
+              ))}
+            </div>
+          )}
+          {collegeKeys.length > 1 && (
+            <div className="filters" style={{ margin: '0 0 8px', flexWrap: 'wrap' }}>
+              {collegeKeys.map(k => (
+                <FilterChip key={k || '-'} label={k || 'No college'} n={facts.colleges[k]}
+                            on={colleges.includes(k)} onClick={() => toggle(colleges, setColleges, k)}/>
+              ))}
+            </div>
+          )}
+          {facts.had_it_before > 0 && (
+            <label style={{ display: 'flex', gap: 8, alignItems: 'center', fontSize: 13, color: 'var(--fg-2)', marginTop: 6 }}>
+              <input type="checkbox" checked={skipPrev} onChange={e => setSkipPrev(e.target.checked)}/>
+              Leave out the {facts.had_it_before} who already got this campaign before
+            </label>
+          )}
+          <p style={{ fontSize: 12, color: 'var(--fg-3)', margin: '8px 0 0' }}>
+            Year is read from the course codes they bought (or opened): 1XX is year 1, 2XX year 2, and so on.
+          </p>
+        </UserPageSection>
+
+        <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', marginTop: 16, opacity: loading ? .55 : 1 }}>
+          {isWinback ? (
+            <>
               <UserPageStat label="Read a chapter" value={String(data.counts.previewed)}
                             color="var(--notati-walnut)" sub="email names the course they looked at"/>
               <UserPageStat label="Never opened" value={String(data.counts.cold)}
                             color="var(--notati-amber)" sub="email points to the free chapters"/>
               <UserPageStat label="Cancelled order" value={String(data.counts.cancelled)}
                             color="var(--notati-forest)" sub="not emailed: WhatsApp them yourself"/>
-            </div>
-            {data.opted_out > 0 && (
-              <p style={{ fontSize: 12, color: 'var(--fg-3)', margin: '10px 0 0' }}>
-                {data.opted_out} student{data.opted_out !== 1 ? 's have' : ' has'} asked not to get offers and {data.opted_out !== 1 ? 'are' : 'is'} left out.
-              </p>
-            )}
+            </>
+          ) : (
+            <UserPageStat label="Will get it" value={String(data.total)} color="var(--notati-walnut)"
+                          sub={data.total === facts.all ? 'everyone who matches' : `of ${facts.all} who match`}/>
+          )}
+        </div>
+        {data.opted_out > 0 && (
+          <p style={{ fontSize: 12, color: 'var(--fg-3)', margin: '10px 0 0' }}>
+            {data.opted_out} student{data.opted_out !== 1 ? 's have' : ' has'} asked not to get offers and {data.opted_out !== 1 ? 'are' : 'is'} always left out.
+          </p>
+        )}
 
+        {data.total === 0 ? (
+          <div style={{ marginTop: 16 }}>
+            <EmptyState title="Nobody matches right now"
+                        message="No student fits this campaign with these choices. The group updates by itself as students sign up and buy."/>
+          </div>
+        ) : (
+          <>
             <UserPageSection title="The email" note="exactly as a student will see it, with a sample code">
-              <div className="filters" style={{ margin: '0 0 10px' }}>
-                {[['previewed', 'Read a chapter'], ['cold', 'Never opened']].map(([id, label]) => (
-                  <button key={id} disabled={!data.previews[id]}
-                          className={`btn btn-sm ${tab === id ? 'btn-primary' : 'btn-soft'}`}
-                          onClick={() => setTab(id)}>{label}</button>
-                ))}
-              </div>
+              {previewKeys.length > 1 && (
+                <div className="filters" style={{ margin: '0 0 10px' }}>
+                  {previewKeys.map(id => (
+                    <button key={id} className={`btn btn-sm ${shownTab === id ? 'btn-primary' : 'btn-soft'}`}
+                            onClick={() => setTab(id)}>{segLabel[id] || id}</button>
+                  ))}
+                </div>
+              )}
               {preview ? (
                 <div>
                   <div style={{ fontSize: 13, color: 'var(--fg-2)', marginBottom: 8 }}>
@@ -4028,7 +4155,7 @@ function WinbackComposer({ onSent }) {
                           style={{ width: '100%', height: 640, border: '1px solid var(--border-1)',
                                    borderRadius: 'var(--r-5)', background: '#FBF7F3' }}/>
                 </div>
-              ) : <p style={{ fontSize: 13, color: 'var(--fg-3)' }}>Nobody in this group.</p>}
+              ) : <p style={{ fontSize: 13, color: 'var(--fg-3)' }}>Nobody here is emailed.</p>}
             </UserPageSection>
 
             <UserPageSection title={`Who gets it (${data.total})`}>
@@ -4038,13 +4165,18 @@ function WinbackComposer({ onSent }) {
               {showAll && (
                 <div className="scroll-table" style={{ marginTop: 10 }}>
                   <table className="tbl">
-                    <thead><tr><th>Name</th><th>Email</th><th>Group</th><th>Course they looked at</th></tr></thead>
+                    <thead><tr><th>Name</th><th>Year</th><th>College</th><th>{isWinback ? 'Group' : 'Why'}</th><th>Course</th></tr></thead>
                     <tbody>
                       {data.audience.map(r => (
                         <tr key={r.id}>
-                          <td data-l="Name">{r.name}</td>
-                          <td data-l="Email" style={{ color: 'var(--fg-2)' }}>{r.email}</td>
-                          <td data-l="Group"><span className="tag tag-soft">{_SEGMENT_LABEL[r.segment]}</span></td>
+                          <td data-l="Name">{r.name}<div style={{ fontSize: 12, color: 'var(--fg-3)' }}>{r.email}</div></td>
+                          <td data-l="Year">{r.year ? `Year ${r.year}` : '—'}</td>
+                          <td data-l="College" style={{ color: 'var(--fg-2)' }}>{r.college || '—'}</td>
+                          <td data-l={isWinback ? 'Group' : 'Why'}>
+                            {isWinback
+                              ? <span className="tag tag-soft">{_SEGMENT_LABEL[r.segment]}</span>
+                              : <span style={{ color: 'var(--fg-2)' }}>{_detailText(kind, r.detail) || '—'}</span>}
+                          </td>
                           <td data-l="Course" style={{ color: 'var(--fg-2)' }}>{r.course || '—'}</td>
                         </tr>
                       ))}
@@ -4055,12 +4187,12 @@ function WinbackComposer({ onSent }) {
             </UserPageSection>
 
             <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap', marginTop: 22 }}>
-              <button className="btn btn-primary" onClick={send} disabled={busy || emailCount === 0}>
+              <button className="btn btn-primary" onClick={send} disabled={busy || loading || !!error || emailCount === 0}>
                 <Icons.Mail size={16}/> {busy ? 'Sending…' : `Send to ${emailCount} student${emailCount !== 1 ? 's' : ''}`}
               </button>
-              {data.counts.cancelled > 0 && (
+              {whatsapp > 0 && (
                 <span style={{ fontSize: 12, color: 'var(--fg-3)' }}>
-                  The {data.counts.cancelled} with a cancelled order get a code too; you will find
+                  The {whatsapp} with a cancelled order get a code too; you will find
                   their WhatsApp links in the campaign once it is sent.
                 </span>
               )}
@@ -4069,6 +4201,47 @@ function WinbackComposer({ onSent }) {
         )}
       </div>
     </section>
+  );
+}
+
+/* What 'detail' means for each campaign, as a phrase for the list. */
+function _detailText(kind, detail) {
+  if (!detail) return '';
+  if (kind === 'finish') return `Owns ${detail} chapters`;
+  if (kind === 'lapsed') return `Last bought in ${detail}`;
+  return detail;
+}
+
+/* The library: every ready-made campaign with how many it reaches today. */
+function CampaignLibrary({ version, active, onPick }) {
+  const { toast } = useToast();
+  const [rows, setRows] = useStateAd(null);
+  useEffectAd(() => {
+    NotatiAPI.getCampaignTemplates()
+      .then(setRows)
+      .catch(e => toast.error('Could not load campaigns', e.message));
+  }, [version]);
+  if (!rows) return <PageLoader rows={2}/>;
+  return (
+    <div style={{ display: 'grid', gap: 12, gridTemplateColumns: 'repeat(auto-fill, minmax(240px, 1fr))' }}>
+      {rows.map(t => (
+        <button key={t.kind} type="button" onClick={() => onPick(t.kind)}
+                style={{ textAlign: 'left', cursor: 'pointer', font: 'inherit', color: 'inherit',
+                         background: active === t.kind ? 'var(--bg-section)' : 'var(--bg-1, #fff)',
+                         border: `1px solid ${active === t.kind ? 'var(--notati-walnut)' : 'var(--border-1)'}`,
+                         borderRadius: 'var(--r-5)', padding: '16px 18px', display: 'flex',
+                         flexDirection: 'column', gap: 6 }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', gap: 8 }}>
+            <strong style={{ fontSize: 15 }}>{t.title}</strong>
+            <span style={{ fontSize: 22, fontWeight: 800, color: t.count ? 'var(--notati-walnut)' : 'var(--fg-3)' }}>{t.count}</span>
+          </div>
+          <span style={{ fontSize: 13, color: 'var(--fg-3)', lineHeight: 1.5, flex: 1 }}>{t.who}</span>
+          <span style={{ fontSize: 12, color: 'var(--fg-2)', fontWeight: 600 }}>
+            {t.percent}% off · {t.days} days · {active === t.kind ? 'open below' : 'Set up →'}
+          </span>
+        </button>
+      ))}
+    </div>
   );
 }
 
@@ -4099,9 +4272,10 @@ function CampaignCard({ campaign, onChange }) {
     <section className="panel" style={{ marginTop: 16 }}>
       <div className="panel-head" style={{ flexWrap: 'wrap', gap: 8 }}>
         <div>
-          <h3 style={{ margin: 0 }}>Win-back · sent {fmtDate(c.created_at)}</h3>
+          <h3 style={{ margin: 0 }}>{c.title || 'Campaign'} · sent {fmtDate(c.created_at)}</h3>
           <p style={{ margin: '4px 0 0', fontSize: 13, color: 'var(--fg-3)' }}>
             {c.percent}% off · codes valid until {c.valid_until_text}
+            {_filtersText(c.filters) && <> · {_filtersText(c.filters)}</>}
           </p>
         </div>
       </div>
@@ -4171,7 +4345,9 @@ function CampaignCard({ campaign, onChange }) {
                   {c.recipients.map(r => (
                     <tr key={r.id}>
                       <td data-l="Name">{r.name}<div style={{ fontSize: 12, color: 'var(--fg-3)' }}>{r.email}</div></td>
-                      <td data-l="Group"><span className="tag tag-soft">{_SEGMENT_LABEL[r.segment]}</span></td>
+                      <td data-l="Group">{r.segment === 'main'
+                        ? <span style={{ color: 'var(--fg-2)' }}>{_detailText(c.kind, r.detail) || r.course || '—'}</span>
+                        : <span className="tag tag-soft">{_SEGMENT_LABEL[r.segment]}</span>}</td>
                       <td data-l="Code"><code>{r.code}</code></td>
                       <td data-l="Status" title={r.email_error || ''}
                           style={{ color: status(r) === 'Not sent' ? 'var(--notati-crimson)' : 'var(--fg-2)' }}>
@@ -4203,6 +4379,7 @@ function CampaignsManager() {
       .catch(e => toast.error('Could not load campaigns', e.message))
       .finally(() => setLoading(false));
   }, [version]);
+  const [active,    setActive]    = useStateAd(null);
   const refresh = () => setVersion(v => v + 1);
 
   return (
@@ -4210,10 +4387,18 @@ function CampaignsManager() {
       <div className="page-head">
         <div className="ttl">
           <h1>Campaigns</h1>
-          <p className="sub">Offers sent by email, each student with a code of their own, so you can see exactly what each one brought in.</p>
+          <p className="sub">Ready-made offers by email, each student with a code of their own. Every group is worked out from today's data, so the numbers change as students sign up and buy.</p>
         </div>
       </div>
-      <WinbackComposer key={`c-${version}`} onSent={refresh}/>
+      <CampaignLibrary version={version} active={active} onPick={k => setActive(a => (a === k ? null : k))}/>
+      {active && (
+        <CampaignComposer key={`${active}-${version}`} kind={active}
+                          onClose={() => setActive(null)}
+                          onSent={() => { setActive(null); refresh(); }}/>
+      )}
+      {!loading && campaigns.length > 0 && (
+        <h2 style={{ margin: '32px 0 0', font: 'var(--type-h3)' }}>Sent campaigns</h2>
+      )}
       {loading ? <PageLoader rows={2}/> : campaigns.map(c => (
         <CampaignCard key={c.id} campaign={c} onChange={refresh}/>
       ))}

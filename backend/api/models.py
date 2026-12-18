@@ -540,16 +540,28 @@ class DiscountRedemption(models.Model):
 
 
 class Campaign(models.Model):
-    """One mailing with an offer attached — today, the win-back email to
-    students who signed up and never bought. Each student it reaches gets a
-    code of their own (see CampaignRecipient), so what the campaign earned is
-    simply what was bought with those codes."""
-    WINBACK = 'winback'
-    KIND_CHOICES = [(WINBACK, 'Win back students who never bought')]
+    """One mailing with an offer attached, made from one of the ready-made
+    campaigns in campaigns.py (win back the students who never bought, welcome
+    back last semester's buyers, ...). Each student it reaches gets a code of
+    their own (see CampaignRecipient), so what the campaign earned is simply
+    what was bought with those codes."""
+    WINBACK, LAPSED, FINISH, LOYAL, REVIEWER, SEMESTER = (
+        'winback', 'lapsed', 'finish', 'loyal', 'reviewer', 'semester')
+    KIND_CHOICES = [
+        (WINBACK,  'Never bought'),
+        (LAPSED,   'Lapsed buyers'),
+        (FINISH,   'Finish your course'),
+        (LOYAL,    'Loyal customers'),
+        (REVIEWER, 'Reviewers reward'),
+        (SEMESTER, 'Semester start'),
+    ]
 
     kind        = models.CharField(max_length=20, choices=KIND_CHOICES, default=WINBACK)
     percent     = models.PositiveIntegerField(default=20)
     valid_until = models.DateTimeField()
+    # The narrowing the admin chose when sending — {'years': [2], 'colleges':
+    # [...], 'skip_previous': true} — kept so the card can say who it was for.
+    filters     = models.JSONField(default=dict, blank=True)
     created_by  = models.ForeignKey(User, on_delete=models.SET_NULL, null=True,
                                     related_name='campaigns_created')
     created_at  = models.DateTimeField(auto_now_add=True)
@@ -566,11 +578,13 @@ class CampaignRecipient(models.Model):
     whether their email went out. A student with a cancelled order is not
     emailed — the admin messages them on WhatsApp — but still gets a code to
     quote."""
-    PREVIEWED, COLD, CANCELLED = 'previewed', 'cold', 'cancelled'
+    PREVIEWED, COLD, CANCELLED, MAIN = 'previewed', 'cold', 'cancelled', 'main'
     SEGMENT_CHOICES = [
         (PREVIEWED, 'Read a free chapter or sample'),
         (COLD, 'Never opened anything'),
         (CANCELLED, 'Had an order cancelled'),
+        # Every campaign but the win-back has one group only.
+        (MAIN, 'In the group'),
     ]
 
     campaign    = models.ForeignKey(Campaign, on_delete=models.CASCADE, related_name='recipients')
@@ -578,6 +592,9 @@ class CampaignRecipient(models.Model):
     segment     = models.CharField(max_length=12, choices=SEGMENT_CHOICES)
     # The course they looked at most, to name in the email. Blank if none.
     course      = models.CharField(max_length=200, blank=True)
+    # Why they are in it, in a few words the email can use: '3 of 7' chapters
+    # owned, '5' orders, the semester they last bought in. Blank if none.
+    detail      = models.CharField(max_length=120, blank=True)
     code        = models.OneToOneField(DiscountCode, on_delete=models.SET_NULL, null=True,
                                        related_name='campaign_recipient')
     emailed_at  = models.DateTimeField(null=True, blank=True)

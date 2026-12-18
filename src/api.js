@@ -486,13 +486,24 @@
       return list(data).map(toUser);
     },
 
-    /* Campaigns. The win-back preview shows who it would reach and the two
-       emails; sending makes a personal code each and mails them. */
-    async getWinbackPreview() {
-      return req('GET', '/admin/campaigns/winback/');
+    /* The ready-made campaigns with their live counts, and one campaign's
+       preview / send. opts: { percent, days, years: [1,'unknown'],
+       colleges: ['College of Law'], skip_previous: bool }. */
+    async getCampaignTemplates() {
+      return list(await req('GET', '/admin/campaigns/templates/'));
     },
-    async sendWinback() {
-      return req('POST', '/admin/campaigns/winback/', {});
+    async getCampaignPreview(kind, opts = {}) {
+      const q = new URLSearchParams();
+      if (opts.percent !== undefined && opts.percent !== '') q.set('percent', opts.percent);
+      if (opts.days !== undefined && opts.days !== '') q.set('days', opts.days);
+      if (opts.years && opts.years.length) q.set('years', opts.years.join('|'));
+      if (opts.colleges && opts.colleges.length) q.set('colleges', opts.colleges.join('|'));
+      if (opts.skip_previous) q.set('skip_previous', '1');
+      const qs = q.toString();
+      return req('GET', `/admin/campaigns/${encodeURIComponent(kind)}/${qs ? '?' + qs : ''}`);
+    },
+    async sendCampaign(kind, opts = {}) {
+      return req('POST', `/admin/campaigns/${encodeURIComponent(kind)}/`, opts);
     },
     async getCampaigns() {
       return list(await req('GET', '/admin/campaigns/'));

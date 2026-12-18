@@ -3651,12 +3651,27 @@ class WinbackCampaignTests(TestCase):
         self.assertEqual(again.status_code, 409)
         self.assertEqual(Campaign.objects.count(), 1)
 
-    def test_nobody_is_offered_twice_even_in_a_later_campaign(self):
+    def test_a_later_run_reaches_whoever_matches_then(self):
+        """No limit: run it again and everyone who still never bought gets it."""
         self._send()
         Campaign.objects.update(created_at=timezone.now() - timedelta(days=30))
         later = self._send()
-        self.assertEqual(later.status_code, 400)
-        self.assertEqual(Campaign.objects.count(), 1)
+        self.assertEqual(later.status_code, 201)
+        self.assertEqual(later.data['campaign']['stats']['recipients'], 4)
+
+    def test_those_who_had_it_before_can_be_left_out(self):
+        self._send()
+        Campaign.objects.update(created_at=timezone.now() - timedelta(days=30))
+        newbie = User.objects.create_user('new@x.com', 'pw', name='Nada')
+        preview = self._c().get('/api/admin/campaigns/winback/?skip_previous=1').data
+        self.assertEqual([r['email'] for r in preview['audience']], ['new@x.com'])
+        self.assertEqual(preview['facts']['had_it_before'], 4)
+        with patch('api.emails.send_campaign_batch', side_effect=lambda ms: [''] * len(ms)):
+            resp = self._c().post('/api/admin/campaigns/winback/', {'skip_previous': True},
+                                  format='json')
+        self.assertEqual([r['email'] for r in resp.data['campaign']['recipients']],
+                         [newbie.email])
+        self.assertEqual(resp.data['campaign']['filters'], {'skip_previous': True})
 
     def test_a_failed_email_can_be_sent_again_without_mailing_the_others_twice(self):
         first = self._send(errors=lambda ms: ['Rate limited' if m['to'] == 'cold@x.com' else ''
@@ -3778,7 +3793,7 @@ class WinbackScalesTests(TestCase):
         self._students(50, start=100)
         large, c2 = self._cost()
         self.assertEqual(c1.recipients.count(), 5)
-        self.assertEqual(c2.recipients.count(), 50)
+        self.assertEqual(c2.recipients.count(), 55)   # the first 5 still never bought
         self.assertEqual(small, large)
         self.assertLess(large, 25)
 
@@ -3790,3 +3805,157 @@ class WinbackScalesTests(TestCase):
         for r in rows:
             self.assertEqual(r.code.allowed_emails, [r.user.email])
             self.assertIsNotNone(r.emailed_at)
+
+
+class CampaignLibraryTests(TestCase):
+    """The ready-made campaigns: each finds its students from the live data,
+    the offer can be changed, and any of them can be narrowed by year and
+    college."""
+
+    def setUp(self):
+        Semester.objects.all().delete()
+        self.old = Semester.objects.create(label='Semester 10', position=10)
+        self.cur = Semester.objects.create(label='Semester 11', position=11, is_current=True)
+        self.admin = User.objects.create_user('admin@x.com', 'pw', name='Admin', role='admin')
+        self.c1 = Course.objects.create(name='ITNE110 / ITCE101', college='IT')
+        self.c3 = Course.objects.create(name='ITCS342', college='IT')
+        self.law = Course.objects.create(name='LAW227', college='Law')
+        mk = lambda course, n, price='1.000': Note.objects.create(
+            course=course, chapter_number=n, chapter_title=f'Ch {n}', price=Decimal(price))
+        self.n1 = [mk(self.c1, i) for i in (1, 2, 3)]
+        self.n3 = [mk(self.c3, i) for i in (1, 2)]
+        self.nl = [mk(self.law, 1), mk(self.law, 2, '0')]
+        u = lambda e, n, college='': User.objects.create_user(e, 'pw', name=n, college=college)
+        self.never = u('never@x.com', 'Nora', 'IT')
+        self.lapsed = u('lapsed@x.com', 'Layla', 'IT')
+        self.partial = u('partial@x.com', 'Pari', 'IT')
+        self.loyal = u('loyal@x.com', 'Lulu', 'Law')
+        self.reviewer = u('rev@x.com', 'Rana', 'IT')
+
+        def own(user, notes, sem):
+            for n in notes:
+                Access.objects.create(user=user, note=n, semester=sem, price=n.price)
+
+        def orders(user, k, sem):
+            for _ in range(k):
+                Order.objects.create(user=user, status='paid', semester=sem, subtotal=1, total=1,
+                                     paid_at=timezone.now())
+
+        own(self.lapsed, self.n3, self.old); orders(self.lapsed, 1, self.old)
+        own(self.partial, self.n1[:1], self.cur); orders(self.partial, 1, self.cur)
+        own(self.loyal, self.nl[:1], self.cur); orders(self.loyal, 3, self.cur)
+        own(self.reviewer, self.n3, self.cur); orders(self.reviewer, 1, self.cur)
+        Testimonial.objects.create(user=self.reviewer, text='Great', course='ITCS342')
+        cache.clear()
+
+    def _c(self):
+        c = APIClient(); c.force_authenticate(self.admin); return c
+
+    def _who(self, kind, query=''):
+        data = self._c().get(f'/api/admin/campaigns/{kind}/{query}').data
+        return {r['email'] for r in data['audience']}, data
+
+    def test_the_library_lists_every_campaign_with_its_live_count(self):
+        rows = {r['kind']: r for r in self._c().get('/api/admin/campaigns/templates/').data}
+        self.assertEqual(set(rows), {'winback', 'lapsed', 'finish', 'loyal', 'reviewer', 'semester'})
+        self.assertEqual(rows['winback']['count'], 1)
+        self.assertEqual(rows['semester']['count'], 5)
+        # Live: one more student signs up, the count follows.
+        User.objects.create_user('late@x.com', 'pw', name='Late')
+        rows = {r['kind']: r for r in self._c().get('/api/admin/campaigns/templates/').data}
+        self.assertEqual(rows['winback']['count'], 2)
+
+    def test_each_campaign_finds_its_students(self):
+        self.assertEqual(self._who('lapsed')[0], {'lapsed@x.com'})
+        self.assertEqual(self._who('finish')[0], {'partial@x.com'})
+        self.assertEqual(self._who('loyal')[0], {'loyal@x.com'})
+        self.assertEqual(self._who('reviewer')[0], {'rev@x.com'})
+        self.assertEqual(len(self._who('semester')[0]), 5)
+
+    def test_a_lapsed_buyer_who_buys_again_drops_out(self):
+        Order.objects.create(user=self.lapsed, status='paid', semester=self.cur,
+                             subtotal=1, total=1, paid_at=timezone.now())
+        self.assertEqual(self._who('lapsed')[0], set())
+
+    def test_finish_your_course_says_how_far_they_got(self):
+        _, data = self._who('finish')
+        row = data['audience'][0]
+        self.assertEqual((row['course'], row['detail']), ('ITNE110 / ITCE101', '1 of 3'))
+        mail = data['previews']['main']
+        self.assertIn('ITNE110 / ITCE101', mail['subject'])
+        self.assertIn('1 of the 3 chapters', mail['html'])
+
+    def test_the_year_comes_from_the_course_code(self):
+        from .campaigns import course_level
+        self.assertEqual(course_level('ITNE110 / ITCE101'), 1)
+        self.assertEqual(course_level('ITIS213'), 2)
+        self.assertEqual(course_level('ITCS342'), 3)
+        self.assertEqual(course_level('ITCY493'), 4)
+        self.assertEqual(course_level('MGMT 233'), 2)
+        self.assertIsNone(course_level('BU6007'))
+        self.assertIsNone(course_level('E-commerce: Digital Markets'))
+        years = {r['email']: r['year'] for r in self._who('semester')[1]['audience']}
+        self.assertEqual(years, {'never@x.com': None, 'lapsed@x.com': 3, 'partial@x.com': 1,
+                                 'loyal@x.com': 2, 'rev@x.com': 3})
+
+    def test_a_student_who_bought_nothing_is_placed_by_what_they_opened(self):
+        DownloadLog.objects.create(user=self.never, note=self.n3[0], kind='preview')
+        years = {r['email']: r['year'] for r in self._who('winback')[1]['audience']}
+        self.assertEqual(years['never@x.com'], 3)
+
+    def test_any_campaign_can_be_narrowed_by_year_and_college(self):
+        self.assertEqual(self._who('semester', '?years=3')[0], {'lapsed@x.com', 'rev@x.com'})
+        self.assertEqual(self._who('semester', '?years=1|unknown')[0],
+                         {'partial@x.com', 'never@x.com'})
+        self.assertEqual(self._who('semester', '?colleges=Law')[0], {'loyal@x.com'})
+        who, data = self._who('semester', '?years=3&colleges=IT')
+        self.assertEqual(who, {'lapsed@x.com', 'rev@x.com'})
+        self.assertEqual(data['facts']['all'], 5)
+        self.assertEqual(data['facts']['years'], {'unknown': 1, '3': 2, '1': 1, '2': 1})
+
+    def test_the_offer_can_be_changed_before_sending(self):
+        with patch('api.emails.send_campaign_batch', side_effect=lambda ms: [''] * len(ms)) as send:
+            resp = self._c().post('/api/admin/campaigns/loyal/',
+                                  {'percent': 25, 'days': 3}, format='json')
+        self.assertEqual(resp.status_code, 201, resp.data)
+        r = CampaignRecipient.objects.select_related('code').get()
+        self.assertEqual(r.code.percent, 25)
+        self.assertTrue(r.code.code.startswith('THANKS-'))
+        self.assertEqual(timezone.localtime(r.code.valid_until).date(),
+                         timezone.localtime(timezone.now()).date() + timedelta(days=3))
+        self.assertEqual(send.call_args[0][0][0]['subject'], 'A thank-you from Notati: 25% off')
+
+    def test_a_silly_offer_is_refused(self):
+        for body in ({'percent': 0}, {'percent': 95}, {'days': 0}, {'years': ['7']}):
+            resp = self._c().post('/api/admin/campaigns/semester/', body, format='json')
+            self.assertEqual(resp.status_code, 400, body)
+        self.assertEqual(Campaign.objects.count(), 0)
+
+    def test_narrowing_is_kept_on_the_campaign_and_only_they_get_it(self):
+        with patch('api.emails.send_campaign_batch', side_effect=lambda ms: [''] * len(ms)) as send:
+            resp = self._c().post('/api/admin/campaigns/semester/',
+                                  {'years': [3], 'colleges': ['IT']}, format='json')
+        self.assertEqual({m['to'] for m in send.call_args[0][0]}, {'lapsed@x.com', 'rev@x.com'})
+        self.assertEqual(resp.data['campaign']['filters'], {'years': [3], 'colleges': ['IT']})
+        self.assertEqual(resp.data['campaign']['title'], 'Semester start')
+
+    def test_nobody_matching_sends_nothing(self):
+        resp = self._c().post('/api/admin/campaigns/loyal/', {'colleges': ['Medicine']},
+                              format='json')
+        self.assertEqual(resp.status_code, 400)
+        self.assertEqual(Campaign.objects.count(), 0)
+
+    def test_every_campaign_email_renders(self):
+        for kind in ('winback', 'lapsed', 'finish', 'loyal', 'reviewer', 'semester'):
+            data = self._c().get(f'/api/admin/campaigns/{kind}/').data
+            for mail in data['previews'].values():
+                self.assertIn('-XXXXX', mail['html'])
+                self.assertIn(f"{data['percent']}% off", mail['html'])
+
+    def test_an_unknown_campaign_is_not_found(self):
+        self.assertEqual(self._c().get('/api/admin/campaigns/nope/').status_code, 404)
+
+    def test_only_an_admin_can_use_it(self):
+        c = APIClient(); c.force_authenticate(self.never)
+        self.assertEqual(c.get('/api/admin/campaigns/templates/').status_code, 403)
+        self.assertEqual(c.post('/api/admin/campaigns/semester/').status_code, 403)

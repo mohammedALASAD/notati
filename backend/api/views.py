@@ -1,4 +1,5 @@
 import math
+from collections import Counter
 import re
 import time
 import urllib.request
@@ -1732,8 +1733,10 @@ class AdminBroadcastEmailView(APIView):
 
 def _campaign_json(c, with_recipients=True):
     from . import campaigns
+    t = campaigns.TEMPLATES.get(c.kind)
     data = {
-        'id': c.id, 'kind': c.kind, 'percent': c.percent,
+        'id': c.id, 'kind': c.kind, 'title': t.title if t else c.get_kind_display(),
+        'percent': c.percent, 'filters': c.filters or {},
         'valid_until': c.valid_until, 'valid_until_text': campaigns.until_text(c.valid_until),
         'created_at': c.created_at, 'stats': campaigns.stats(c),
     }
@@ -1744,7 +1747,7 @@ def _campaign_json(c, with_recipients=True):
         data['recipients'] = [{
             'id': r.user_id, 'name': r.user.name, 'email': r.user.email,
             'phone': r.user.phone, 'segment': r.segment, 'course': r.course,
-            'code': r.code.code if r.code else '',
+            'detail': r.detail, 'code': r.code.code if r.code else '',
             'emailed_at': r.emailed_at, 'email_error': r.email_error,
             'opted_out': r.user.marketing_opt_out,
             'used': bool(r.code_id and r.code_id in used),
@@ -1752,49 +1755,85 @@ def _campaign_json(c, with_recipients=True):
     return data
 
 
-class AdminWinbackView(APIView):
-    """GET: who a win-back campaign would reach now, and the email each kind
-    of student would get. POST: make it — a personal code each — and send."""
+class AdminCampaignTemplatesView(APIView):
+    """The ready-made campaigns, each with how many students it reaches right
+    now — worked out fresh on every visit."""
     permission_classes = [IsAdmin]
 
     def get(self, request):
-        from collections import Counter
-        from . import campaigns, emails
-        audience = campaigns.winback_audience()
-        until = campaigns.until_text(campaigns.winback_valid_until())
-        counts = Counter(r['segment'] for r in audience)
+        from . import campaigns
+        return Response([{
+            'kind': t.kind, 'title': t.title, 'who': t.who,
+            'percent': t.percent, 'days': t.days, 'count': campaigns.count(t.kind),
+        } for t in campaigns.TEMPLATES.values()])
+
+
+class AdminCampaignKindView(APIView):
+    """One ready-made campaign.
+
+    GET: who it would reach now with the chosen options (?percent, days,
+    years=1|2|unknown, colleges=A|B, skip_previous=1), how that group splits
+    by year and college, and the email as students will see it.
+    POST: make it — a personal code each — and send, with the same options
+    in the body."""
+    permission_classes = [IsAdmin]
+
+    def _kind(self, kind):
+        from . import campaigns
+        if kind not in campaigns.TEMPLATES:
+            from django.http import Http404
+            raise Http404
+        return campaigns.TEMPLATES[kind]
+
+    def get(self, request, kind='winback'):
+        from . import campaigns
+        t = self._kind(kind)
+        try:
+            opts = campaigns.clean_options(kind, request.query_params)
+        except ValueError as exc:
+            return Response({'detail': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        rows, facts = campaigns.audience(kind, opts)
+        until = campaigns.until_text(campaigns.valid_until(opts['days']))
+        counts = Counter(r['segment'] for r in rows)
         previews = {}
-        for seg in (CampaignRecipient.PREVIEWED, CampaignRecipient.COLD):
-            sample = next((r for r in audience if r['segment'] == seg), None)
-            if sample:
-                previews[seg] = {
-                    'to': sample['user'].name,
-                    'subject': emails.winback_subject(seg, sample['course'], campaigns.WINBACK_PERCENT),
-                    'html': emails.build_winback_html(
-                        sample['user'].name, seg, sample['course'], 'HELLO-XXXXX',
-                        campaigns.WINBACK_PERCENT, until, '#', '#'),
-                }
+        for seg in dict.fromkeys(r['segment'] for r in rows):
+            if seg == CampaignRecipient.CANCELLED:
+                continue     # not emailed: WhatsApp
+            sample = next(r for r in rows if r['segment'] == seg)
+            mail = campaigns.render_email(kind, sample['user'].name, seg, sample['course'],
+                                          sample['detail'], f'{t.prefix}-XXXXX',
+                                          opts['percent'], until, '#', '#')
+            previews[seg] = {'to': sample['user'].name, **mail}
         return Response({
-            'percent': campaigns.WINBACK_PERCENT, 'days': campaigns.WINBACK_DAYS,
+            'kind': kind, 'title': t.title, 'who': t.who,
+            'percent': opts['percent'], 'days': opts['days'],
+            'default_percent': t.percent, 'default_days': t.days,
             'valid_until_text': until,
-            'counts': {k: counts.get(k, 0) for k in ('previewed', 'cold', 'cancelled')},
-            'total': len(audience), 'opted_out': campaigns.opted_out_count(),
+            'counts': {k: counts.get(k, 0) for k in (
+                ('previewed', 'cold', 'cancelled') if kind == Campaign.WINBACK else ('main',))},
+            'total': len(rows), 'facts': facts, 'opted_out': campaigns.opted_out_count(),
             'audience': [{'id': r['user'].pk, 'name': r['user'].name, 'email': r['user'].email,
-                          'phone': r['user'].phone, 'segment': r['segment'],
-                          'course': r['course']} for r in audience],
+                          'phone': r['user'].phone, 'college': r['user'].college,
+                          'year': r['year'], 'segment': r['segment'],
+                          'course': r['course'], 'detail': r['detail']} for r in rows],
             'previews': previews,
         })
 
-    def post(self, request):
+    def post(self, request, kind='winback'):
         from . import campaigns
+        self._kind(kind)
+        try:
+            opts = campaigns.clean_options(kind, request.data)
+        except ValueError as exc:
+            return Response({'detail': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         # A double click must not make a second campaign a moment later.
-        if Campaign.objects.filter(kind=Campaign.WINBACK,
+        if Campaign.objects.filter(kind=kind,
                                    created_at__gte=timezone.now() - timedelta(minutes=2)).exists():
-            return Response({'detail': 'A campaign was just sent. Give it a minute, then refresh.'},
+            return Response({'detail': 'This campaign was just sent. Give it a minute, then refresh.'},
                             status=status.HTTP_409_CONFLICT)
-        campaign = campaigns.create_winback(request.user)
+        campaign = campaigns.create(kind, request.user, opts)
         if campaign is None:
-            return Response({'detail': 'Everyone in this group has already had the offer.'},
+            return Response({'detail': 'Nobody matches this campaign right now.'},
                             status=status.HTTP_400_BAD_REQUEST)
         result = campaigns.send_pending(campaign)
         return Response({**result, 'campaign': _campaign_json(campaign)},
