@@ -94,9 +94,15 @@
 
     if (!res.ok) {
       // DRF error shape: { detail: "..." } or { field: ["msg"] }
+      // A crash or a timeout answers with an HTML page, not JSON, and over
+      // HTTP/2 there is no status text either — so say what we do know
+      // rather than showing an empty error.
       const msg = data.detail
         || Object.entries(data).map(([k, v]) => `${k}: ${[].concat(v).join(', ')}`).join('; ')
-        || res.statusText;
+        || res.statusText
+        || (res.status >= 500
+              ? `The server could not finish this (error ${res.status}). Nothing was saved; try again in a minute.`
+              : `Request failed (error ${res.status}).`);
       throw new Error(msg);
     }
 

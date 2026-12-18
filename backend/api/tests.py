@@ -3748,3 +3748,45 @@ class WinbackCampaignTests(TestCase):
         self.assertEqual(lead['phone'], '3300 1111')
         self.assertTrue(lead['code'].startswith('HELLO-'))
         self.assertIsNone(lead['emailed_at'])
+
+
+class WinbackScalesTests(TestCase):
+    """The first real send was cut off: making 71 codes one row at a time took
+    over two hundred round trips to the database. The work must not grow with
+    the number of students."""
+
+    def setUp(self):
+        self.admin = User.objects.create_user('admin@x.com', 'pw', name='Admin', role='admin')
+
+    def _students(self, n, start=0):
+        for i in range(start, start + n):
+            User.objects.create_user(f's{i}@x.com', 'pw', name=f'Student {i}')
+
+    def _cost(self):
+        from django.test.utils import CaptureQueriesContext
+        from django.db import connection
+        from . import campaigns
+        with CaptureQueriesContext(connection) as q:
+            c = campaigns.create_winback(self.admin)
+            with patch('api.emails.send_campaign_batch', side_effect=lambda ms: [''] * len(ms)):
+                campaigns.send_pending(c)
+        return len(q.captured_queries), c
+
+    def test_making_and_sending_costs_the_same_for_5_students_or_50(self):
+        self._students(5)
+        small, c1 = self._cost()
+        self._students(50, start=100)
+        large, c2 = self._cost()
+        self.assertEqual(c1.recipients.count(), 5)
+        self.assertEqual(c2.recipients.count(), 50)
+        self.assertEqual(small, large)
+        self.assertLess(large, 25)
+
+    def test_every_bulk_made_code_is_unique_and_tied_to_its_student(self):
+        self._students(40)
+        _, c = self._cost()
+        rows = list(c.recipients.select_related('code', 'user'))
+        self.assertEqual(len({r.code.code for r in rows}), 40)
+        for r in rows:
+            self.assertEqual(r.code.allowed_emails, [r.user.email])
+            self.assertIsNotNone(r.emailed_at)

@@ -84,11 +84,15 @@ def opted_out_count():
 
 # ── Making it ─────────────────────────────────────────────────────────────────
 
-def _new_code():
-    while True:
-        code = 'HELLO-' + ''.join(secrets.choice(_CODE_ALPHABET) for _ in range(5))
-        if not DiscountCode.objects.filter(code=code).exists():
-            return code
+def _new_codes(n):
+    """n fresh codes, none already in use — checked in one query, not n."""
+    codes = set()
+    while len(codes) < n:
+        batch = {'HELLO-' + ''.join(secrets.choice(_CODE_ALPHABET) for _ in range(5))
+                 for _ in range(n - len(codes))}
+        taken = set(DiscountCode.objects.filter(code__in=batch).values_list('code', flat=True))
+        codes |= batch - taken
+    return list(codes)[:n]
 
 
 def winback_valid_until(now=None):
@@ -108,22 +112,29 @@ def until_text(dt):
 @transaction.atomic
 def create_winback(admin):
     """Make the campaign and a code for every student in the audience.
-    Returns the campaign, or None if there is nobody left to reach."""
+    Returns the campaign, or None if there is nobody left to reach.
+
+    Everything is written in bulk — a handful of queries whatever the size of
+    the audience. Made one row at a time it took over two hundred round trips
+    to the database, longer than the server lets a request run, and the first
+    real send was cut off and rolled back."""
     audience = winback_audience()
     if not audience:
         return None
     valid_until = winback_valid_until()
     campaign = Campaign.objects.create(kind=Campaign.WINBACK, percent=WINBACK_PERCENT,
                                        valid_until=valid_until, created_by=admin)
-    for row in audience:
-        user = row['user']
-        code = DiscountCode.objects.create(
-            code=_new_code(), kind=DiscountCode.PERCENT, percent=WINBACK_PERCENT,
-            allowed_emails=[user.email.strip().lower()], max_uses=1,
-            valid_until=valid_until, active=True)
-        CampaignRecipient.objects.create(campaign=campaign, user=user,
-                                         segment=row['segment'], course=row['course'],
-                                         code=code)
+    codes = DiscountCode.objects.bulk_create([
+        DiscountCode(code=code, kind=DiscountCode.PERCENT, percent=WINBACK_PERCENT,
+                     allowed_emails=[row['user'].email.strip().lower()], max_uses=1,
+                     valid_until=valid_until, active=True)
+        for code, row in zip(_new_codes(len(audience)), audience)
+    ])
+    CampaignRecipient.objects.bulk_create([
+        CampaignRecipient(campaign=campaign, user=row['user'], segment=row['segment'],
+                          course=row['course'], code=code)
+        for row, code in zip(audience, codes)
+    ])
     return campaign
 
 
@@ -179,11 +190,11 @@ def send_pending(campaign):
     for r, err in zip(todo, errors):
         if err:
             r.email_error = err[:300]
-            r.save(update_fields=['email_error'])
         else:
             r.emailed_at, r.email_error = now, ''
-            r.save(update_fields=['emailed_at', 'email_error'])
             sent += 1
+    # One write for the lot, not one per student.
+    CampaignRecipient.objects.bulk_update(todo, ['emailed_at', 'email_error'])
     return {'sent': sent, 'failed': len(todo) - sent}
 
 
