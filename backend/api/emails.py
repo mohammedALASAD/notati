@@ -410,6 +410,8 @@ def offer_subject(kind, segment, course, detail, percent):
         return f'Thank you for your review: {percent}% off'
     if kind == 'semester':
         return f'New semester: {percent}% off your notes'
+    if kind == 'finals' and course:
+        return f'Complete your {course} notes before the exam: {percent}% off'
     return winback_subject(segment, course, percent)
 
 
@@ -433,6 +435,13 @@ def _offer_opening(kind, segment, course, detail, percent):
         return ('Thank you for taking the time to write a review. It helps other students '
                 'decide, and it helps us make better notes. Here is '
                 f'{percent}% off your next order.')
+    if kind == 'finals':
+        have, _, total = (detail or '').partition(' of ')
+        owns = (f'You have {_esc(have)} of the {_esc(total)} chapters of {c}. '
+                if c and have and total else '')
+        return ('Your final exam is coming up. ' + owns +
+                f'Here is {percent}% off to complete the set before the exam. '
+                'The code works until the end of your exam day.')
     if kind == 'semester':
         return ('A new semester has started and the notes are ready. Here is '
                 f'{percent}% off your next order, so you start the semester prepared.')
@@ -456,6 +465,7 @@ _OFFER_HEADING = {
     'loyal':    'Thank you',
     'reviewer': 'Thank you for your review',
     'semester': 'A new semester',
+    'finals':   'Complete the set',
 }
 
 

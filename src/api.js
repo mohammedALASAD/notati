@@ -499,8 +499,13 @@
       if (opts.years && opts.years.length) q.set('years', opts.years.join('|'));
       if (opts.colleges && opts.colleges.length) q.set('colleges', opts.colleges.join('|'));
       if (opts.skip_previous) q.set('skip_previous', '1');
+      if (opts.course) q.set('course', opts.course);
       const qs = q.toString();
       return req('GET', `/admin/campaigns/${encodeURIComponent(kind)}/${qs ? '?' + qs : ''}`);
+    },
+    // The finals plan: every course with an exam, when its email is due.
+    async getFinalsSchedule() {
+      return req('GET', '/admin/campaigns/finals-schedule/');
     },
     async sendCampaign(kind, opts = {}) {
       return req('POST', `/admin/campaigns/${encodeURIComponent(kind)}/`, opts);

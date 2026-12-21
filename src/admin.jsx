@@ -3966,7 +3966,7 @@ function FilterChip({ on, label, n, onClick }) {
 /* One ready-made campaign: the offer (changeable), who it reaches right now,
    the email as students will see it, and the Send button. The group is worked
    out by the server on every change, from the live data. */
-function CampaignComposer({ kind, onSent, onClose }) {
+function CampaignComposer({ kind, course, onSent, onClose }) {
   const { toast } = useToast();
   const [data,     setData]     = useStateAd(null);
   const [error,    setError]    = useStateAd('');
@@ -3980,7 +3980,7 @@ function CampaignComposer({ kind, onSent, onClose }) {
   const [showAll,  setShowAll]  = useStateAd(false);
   const [busy,     setBusy]     = useStateAd(false);
 
-  const opts = { percent, days, years, colleges, skip_previous: skipPrev };
+  const opts = { percent, days, years, colleges, skip_previous: skipPrev, course };
   const optsKey = JSON.stringify(opts);
 
   useEffectAd(() => {
@@ -4008,6 +4008,7 @@ function CampaignComposer({ kind, onSent, onClose }) {
   }
 
   const isWinback = kind === 'winback';
+  const isFinals = kind === 'finals';
   const whatsapp = isWinback ? data.counts.cancelled : 0;
   const emailCount = data.total - whatsapp;
   const previewKeys = Object.keys(data.previews);
@@ -4027,7 +4028,7 @@ function CampaignComposer({ kind, onSent, onClose }) {
       const res = await NotatiAPI.sendCampaign(kind, {
         percent: Number(percent), days: Number(days),
         years: years.map(y => (y === 'unknown' ? y : Number(y))), colleges,
-        skip_previous: skipPrev,
+        skip_previous: skipPrev, course,
       });
       if (res.failed) toast.error(`${res.sent} sent, ${res.failed} failed`,
                                   'Open the campaign below to send the rest.');
@@ -4044,7 +4045,7 @@ function CampaignComposer({ kind, onSent, onClose }) {
     <section className="panel" style={{ marginTop: 16 }}>
       <div className="panel-head" style={{ flexWrap: 'wrap', gap: 12, justifyContent: 'space-between' }}>
         <div>
-          <h3 style={{ margin: 0 }}>{data.title}</h3>
+          <h3 style={{ margin: 0 }}>{data.title}{data.course_name ? ` · ${data.course_name}` : ''}</h3>
           <p style={{ margin: '4px 0 0', fontSize: 13, color: 'var(--fg-3)' }}>
             {data.who} A personal code each, for their account only, one use.
           </p>
@@ -4062,18 +4063,27 @@ function CampaignComposer({ kind, onSent, onClose }) {
               <span style={{ color: 'var(--fg-3)' }}>% off</span>
             </div>
           </div>
-          <div>
-            <label style={label}>Valid for</label>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-              <input className="form-input" type="number" min="1" max="60" value={days}
-                     onChange={e => setDays(e.target.value)} style={{ width: 84 }}/>
-              <span style={{ color: 'var(--fg-3)' }}>days · until {data.valid_until_text}</span>
+          {isFinals ? (
+            <div>
+              <label style={label}>Valid until</label>
+              <div style={{ padding: '9px 0', color: 'var(--fg-2)' }}>
+                the end of the exam day · {data.valid_until_text}
+              </div>
             </div>
-          </div>
-          {(String(data.default_percent) !== percent || String(data.default_days) !== days) && (
+          ) : (
+            <div>
+              <label style={label}>Valid for</label>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                <input className="form-input" type="number" min="1" max="60" value={days}
+                       onChange={e => setDays(e.target.value)} style={{ width: 84 }}/>
+                <span style={{ color: 'var(--fg-3)' }}>days · until {data.valid_until_text}</span>
+              </div>
+            </div>
+          )}
+          {(String(data.default_percent) !== percent || (!isFinals && String(data.default_days) !== days)) && (
             <button className="btn btn-soft btn-sm"
                     onClick={() => { setPercent(String(data.default_percent)); setDays(String(data.default_days)); }}>
-              Back to {data.default_percent}% · {data.default_days} days
+              {isFinals ? `Back to ${data.default_percent}%` : `Back to ${data.default_percent}% · ${data.default_days} days`}
             </button>
           )}
         </div>
@@ -4212,6 +4222,104 @@ function _detailText(kind, detail) {
   return detail;
 }
 
+/* Finals: complete the set. Every course with a final exam, earliest first.
+   Its email is due 3 days before the exam; the admin presses Set up → Send. */
+const _FINALS_STATE = {
+  due:      { label: 'Due today',  bg: 'rgba(196, 140, 40, .16)', fg: 'var(--notati-amber)' },
+  upcoming: { label: 'Upcoming',   bg: 'var(--bg-card-2)',       fg: 'var(--fg-3)' },
+  sent:     { label: 'Sent',       bg: 'rgba(122,155,107,.18)',  fg: 'var(--notati-forest)' },
+  over:     { label: 'Exam over',  bg: 'var(--bg-card-2)',       fg: 'var(--fg-3)' },
+};
+
+function _dayText(iso) {
+  const d = new Date(iso + 'T12:00:00');
+  return d.toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' });
+}
+
+function FinalsPlanner({ version, open, onPick }) {
+  const { toast } = useToast();
+  const [data, setData] = useStateAd(null);
+  const [showAll, setShowAll] = useStateAd(false);
+  useEffectAd(() => {
+    NotatiAPI.getFinalsSchedule()
+      .then(setData)
+      .catch(e => toast.error('Could not load the finals plan', e.message));
+  }, [version]);
+  if (!data) return <PageLoader rows={3}/>;
+
+  const rows = data.courses;
+  const due = rows.filter(r => r.state === 'due' && r.partial > 0);
+  const live = rows.filter(r => r.state !== 'over');
+  const shown = showAll ? rows : live;
+
+  return (
+    <section className="panel">
+      <div className="panel-head" style={{ flexWrap: 'wrap', gap: 8 }}>
+        <div>
+          <h3 style={{ margin: 0 }}>Finals: complete the set</h3>
+          <p style={{ margin: '4px 0 0', fontSize: 13, color: 'var(--fg-3)' }}>
+            Students who own part of a course get {data.percent}% off the rest, {data.lead_days} days
+            before that course's exam. Each code works until the end of the exam day.
+          </p>
+        </div>
+      </div>
+      <div className="panel-body">
+        <p style={{ margin: '0 0 12px', fontSize: 14, fontWeight: 600,
+                    color: due.length ? 'var(--notati-amber)' : 'var(--fg-3)' }}>
+          {due.length
+            ? `${due.length} course${due.length !== 1 ? 's are' : ' is'} due today: `
+              + due.map(r => r.course).join(', ')
+            : 'Nothing due today.'}
+        </p>
+        <div className="scroll-table">
+          <table className="tbl">
+            <thead><tr><th>Course</th><th>Exam</th><th>Send on</th><th>Own part</th><th>Status</th><th></th></tr></thead>
+            <tbody>
+              {shown.map(r => {
+                const st = _FINALS_STATE[r.state];
+                const exam = r.first_exam === r.last_exam
+                  ? _dayText(r.first_exam) : `${_dayText(r.first_exam)} & ${_dayText(r.last_exam)}`;
+                const canSend = r.state !== 'over' && r.partial > 0;
+                return (
+                  <tr key={r.course_id} style={open === r.course_id ? { background: 'var(--bg-section)' } : null}>
+                    <td data-l="Course"><strong>{r.course}</strong></td>
+                    <td data-l="Exam">{exam}</td>
+                    <td data-l="Send on">{_dayText(r.send_on)}</td>
+                    <td data-l="Own part">{r.partial || '—'}</td>
+                    <td data-l="Status">
+                      <span className="tag" style={{ background: st.bg, color: st.fg }}>
+                        {st.label}{r.state === 'sent' && r.campaign ? ` · ${r.campaign.stats.emailed} emailed` : ''}
+                      </span>
+                      {r.state === 'sent' && r.campaign && r.campaign.stats.buyers > 0 && (
+                        <span style={{ marginLeft: 8, fontSize: 12, color: 'var(--notati-forest)' }}>
+                          {r.campaign.stats.buyers} bought
+                        </span>
+                      )}
+                    </td>
+                    <td data-l="">
+                      {canSend && (
+                        <button className={`btn btn-sm ${r.state === 'due' ? 'btn-primary' : 'btn-soft'}`}
+                                onClick={() => onPick(r.course_id)}>
+                          {open === r.course_id ? 'Close' : r.state === 'sent' ? 'Send to new ones' : 'Set up'}
+                        </button>
+                      )}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+        {rows.length > live.length && (
+          <button className="btn btn-soft btn-sm" style={{ marginTop: 10 }} onClick={() => setShowAll(v => !v)}>
+            {showAll ? 'Hide finished exams' : `Show ${rows.length - live.length} finished exam${rows.length - live.length !== 1 ? 's' : ''}`}
+          </button>
+        )}
+      </div>
+    </section>
+  );
+}
+
 /* The library: every ready-made campaign with how many it reaches today. */
 function CampaignLibrary({ version, active, onPick }) {
   const { toast } = useToast();
@@ -4272,7 +4380,7 @@ function CampaignCard({ campaign, onChange }) {
     <section className="panel" style={{ marginTop: 16 }}>
       <div className="panel-head" style={{ flexWrap: 'wrap', gap: 8 }}>
         <div>
-          <h3 style={{ margin: 0 }}>{c.title || 'Campaign'} · sent {fmtDate(c.created_at)}</h3>
+          <h3 style={{ margin: 0 }}>{c.title || 'Campaign'}{c.course_name ? ` · ${c.course_name}` : ''} · sent {fmtDate(c.created_at)}</h3>
           <p style={{ margin: '4px 0 0', fontSize: 13, color: 'var(--fg-3)' }}>
             {c.percent}% off · codes valid until {c.valid_until_text}
             {_filtersText(c.filters) && <> · {_filtersText(c.filters)}</>}
@@ -4380,6 +4488,7 @@ function CampaignsManager() {
       .finally(() => setLoading(false));
   }, [version]);
   const [active,    setActive]    = useStateAd(null);
+  const [finalsFor, setFinalsFor] = useStateAd(null);   // course id of the open finals composer
   const refresh = () => setVersion(v => v + 1);
 
   return (
@@ -4390,7 +4499,16 @@ function CampaignsManager() {
           <p className="sub">Ready-made offers by email, each student with a code of their own. Every group is worked out from today's data, so the numbers change as students sign up and buy.</p>
         </div>
       </div>
-      <CampaignLibrary version={version} active={active} onPick={k => setActive(a => (a === k ? null : k))}/>
+      <FinalsPlanner version={version} open={finalsFor}
+                     onPick={id => { setActive(null); setFinalsFor(f => (f === id ? null : id)); }}/>
+      {finalsFor && (
+        <CampaignComposer key={`finals-${finalsFor}-${version}`} kind="finals" course={finalsFor}
+                          onClose={() => setFinalsFor(null)}
+                          onSent={() => { setFinalsFor(null); refresh(); }}/>
+      )}
+      <h2 style={{ margin: '32px 0 12px', font: 'var(--type-h3)' }}>Ready-made campaigns</h2>
+      <CampaignLibrary version={version} active={active}
+                       onPick={k => { setFinalsFor(null); setActive(a => (a === k ? null : k)); }}/>
       {active && (
         <CampaignComposer key={`${active}-${version}`} kind={active}
                           onClose={() => setActive(null)}

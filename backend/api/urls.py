@@ -80,6 +80,7 @@ urlpatterns = [
     path('admin/send-email/',            views.AdminSendEmailView.as_view(),          name='admin-send-email'),
     path('admin/broadcast-email/',       views.AdminBroadcastEmailView.as_view(),     name='admin-broadcast-email'),
     path('admin/campaigns/',             views.AdminCampaignListView.as_view(),       name='admin-campaigns'),
+    path('admin/campaigns/finals-schedule/', views.AdminFinalsScheduleView.as_view(), name='admin-finals-schedule'),
     path('admin/campaigns/templates/',   views.AdminCampaignTemplatesView.as_view(),  name='admin-campaign-templates'),
     path('admin/campaigns/<int:pk>/send/', views.AdminCampaignSendView.as_view(),     name='admin-campaign-send'),
     path('admin/campaigns/<str:kind>/',  views.AdminCampaignKindView.as_view(),       name='admin-campaign-kind'),

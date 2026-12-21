@@ -545,8 +545,8 @@ class Campaign(models.Model):
     back last semester's buyers, ...). Each student it reaches gets a code of
     their own (see CampaignRecipient), so what the campaign earned is simply
     what was bought with those codes."""
-    WINBACK, LAPSED, FINISH, LOYAL, REVIEWER, SEMESTER = (
-        'winback', 'lapsed', 'finish', 'loyal', 'reviewer', 'semester')
+    WINBACK, LAPSED, FINISH, LOYAL, REVIEWER, SEMESTER, FINALS = (
+        'winback', 'lapsed', 'finish', 'loyal', 'reviewer', 'semester', 'finals')
     KIND_CHOICES = [
         (WINBACK,  'Never bought'),
         (LAPSED,   'Lapsed buyers'),
@@ -554,6 +554,7 @@ class Campaign(models.Model):
         (LOYAL,    'Loyal customers'),
         (REVIEWER, 'Reviewers reward'),
         (SEMESTER, 'Semester start'),
+        (FINALS,   'Finals: complete the set'),
     ]
 
     kind        = models.CharField(max_length=20, choices=KIND_CHOICES, default=WINBACK)
@@ -562,6 +563,9 @@ class Campaign(models.Model):
     # The narrowing the admin chose when sending — {'years': [2], 'colleges':
     # [...], 'skip_previous': true} — kept so the card can say who it was for.
     filters     = models.JSONField(default=dict, blank=True)
+    # The one course a finals campaign is about; empty for every other kind.
+    course      = models.ForeignKey(Course, on_delete=models.SET_NULL, null=True, blank=True,
+                                    related_name='campaigns')
     created_by  = models.ForeignKey(User, on_delete=models.SET_NULL, null=True,
                                     related_name='campaigns_created')
     created_at  = models.DateTimeField(auto_now_add=True)

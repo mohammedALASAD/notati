@@ -1,5 +1,5 @@
 import time
-from datetime import timedelta
+from datetime import date, timedelta
 from decimal import Decimal
 from io import BytesIO
 from unittest.mock import patch
@@ -3959,3 +3959,114 @@ class CampaignLibraryTests(TestCase):
         c = APIClient(); c.force_authenticate(self.never)
         self.assertEqual(c.get('/api/admin/campaigns/templates/').status_code, 403)
         self.assertEqual(c.post('/api/admin/campaigns/semester/').status_code, 403)
+
+
+class FinalsCampaignTests(TestCase):
+    """Finals: students who own part of a course with an exam coming get 20%
+    off to complete the set, 3 days before the exam, the code lasting until
+    the end of the exam day."""
+
+    def setUp(self):
+        Semester.objects.all().delete()
+        Semester.objects.create(label='Semester 11', position=11, is_current=True)
+        self.admin = User.objects.create_user('admin@x.com', 'pw', name='Admin', role='admin')
+        self.net = Course.objects.create(name='ITNE110 / ITCE101', college='IT')
+        self.acc = Course.objects.create(name='ACC112 / ACA112', college='Business')
+        self.none = Course.objects.create(name='E-commerce: Digital Markets', college='IT')
+        mk = lambda c, n: Note.objects.create(course=c, chapter_number=n, chapter_title=f'Ch {n}',
+                                              price=Decimal('1.000'))
+        self.net_notes = [mk(self.net, i) for i in range(1, 6)]
+        Note.objects.create(course=self.net, chapter_number=9, chapter_title='Free', price=0)
+        self.acc_notes = [mk(self.acc, i) for i in range(1, 4)]
+        mk(self.none, 1)
+        u = lambda e, n: User.objects.create_user(e, 'pw', name=n)
+        self.part = u('part@x.com', 'Mohammed Ali')     # owns 2 of 5 → in
+        self.full = u('full@x.com', 'Fatima')           # owns all 5 → out
+        self.zero = u('zero@x.com', 'Zainab')           # owns none → out
+        self.acc_part = u('acc@x.com', 'Ali')
+        for n in self.net_notes[1:3]:
+            Access.objects.create(user=self.part, note=n, price=n.price)
+        for n in self.net_notes:
+            Access.objects.create(user=self.full, note=n, price=n.price)
+        Access.objects.create(user=self.acc_part, note=self.acc_notes[0], price=Decimal('1.000'))
+        cache.clear()
+
+    def _c(self):
+        c = APIClient(); c.force_authenticate(self.admin); return c
+
+    def _send(self, course, **body):
+        with patch('api.emails.send_campaign_batch', side_effect=lambda ms: [''] * len(ms)) as s:
+            resp = self._c().post('/api/admin/campaigns/finals/', {'course': course.pk, **body},
+                                  format='json')
+        self.sent = s.call_args[0][0] if s.call_args else []
+        return resp
+
+    def test_courses_are_matched_to_the_exam_sheet_by_code(self):
+        from .campaigns import exam_dates
+        self.assertEqual(exam_dates('ITNE110 / ITCE101'), (date(2026, 12, 31), date(2026, 12, 31)))
+        self.assertEqual(exam_dates('ITIS 103'), (date(2026, 12, 29), date(2026, 12, 29)))
+        self.assertEqual(exam_dates('ITCY441 / ITNE350'), (date(2027, 1, 2), date(2027, 1, 2)))
+        self.assertIsNone(exam_dates('ITIS10333'))
+        self.assertIsNone(exam_dates('E-commerce: Digital Markets'))
+
+    def test_two_codes_with_different_exams_send_before_the_first_and_last_until_the_last(self):
+        from .campaigns import exam_dates, finals_schedule
+        self.assertEqual(exam_dates('ACC112 / ACA112'), (date(2026, 12, 24), date(2026, 12, 26)))
+        row = next(r for r in finals_schedule(date(2026, 12, 21)) if r['course'] == self.acc)
+        self.assertEqual(row['send_on'], date(2026, 12, 21))
+        resp = self._send(self.acc)
+        until = timezone.localtime(Campaign.objects.get().valid_until)
+        self.assertEqual((until.date(), until.hour, until.minute), (date(2026, 12, 26), 23, 59))
+        self.assertEqual(resp.data['campaign']['valid_until_text'], '26 December')
+
+    def test_the_schedule_says_what_is_due(self):
+        from .campaigns import finals_schedule
+        rows = {r['course'].name: r for r in finals_schedule(date(2026, 12, 21))}
+        self.assertNotIn('E-commerce: Digital Markets', rows)
+        self.assertEqual(rows['ACC112 / ACA112']['state'], 'due')
+        self.assertEqual(rows['ITNE110 / ITCE101']['state'], 'upcoming')
+        self.assertEqual(rows['ITNE110 / ITCE101']['send_on'], date(2026, 12, 28))
+        self.assertEqual(rows['ITNE110 / ITCE101']['partial'], 1)
+        later = {r['course'].name: r for r in finals_schedule(date(2026, 12, 30))}
+        self.assertEqual(later['ACC112 / ACA112']['state'], 'over')
+        self.assertEqual(later['ITNE110 / ITCE101']['state'], 'due')
+
+    def test_only_students_with_part_of_the_course_get_it(self):
+        resp = self._send(self.net)
+        self.assertEqual(resp.status_code, 201, resp.data)
+        self.assertEqual([m['to'] for m in self.sent], ['part@x.com'])
+        r = CampaignRecipient.objects.select_related('code').get()
+        self.assertEqual(r.detail, '2 of 5')
+        self.assertEqual(r.code.percent, 20)
+        self.assertTrue(r.code.code.startswith('FINAL-'))
+
+    def test_the_email_names_the_course_and_how_far_they_got(self):
+        self._send(self.net)
+        m = self.sent[0]
+        self.assertEqual(m['subject'], 'Complete your ITNE110 / ITCE101 notes before the exam: 20% off')
+        self.assertIn('2 of the 5 chapters', m['html'])
+        self.assertIn('until the end of your exam day', m['html'])
+        self.assertIn('31 December', m['html'])
+
+    def test_the_campaign_is_tied_to_its_course_and_the_schedule_shows_it_sent(self):
+        self._send(self.net)
+        c = Campaign.objects.get()
+        self.assertEqual((c.kind, c.course), ('finals', self.net))
+        data = self._c().get('/api/admin/campaigns/finals-schedule/').data
+        row = next(r for r in data['courses'] if r['course_id'] == self.net.pk)
+        self.assertEqual(row['state'], 'sent')
+        self.assertEqual(row['campaign']['stats']['emailed'], 1)
+
+    def test_two_different_courses_can_be_sent_back_to_back(self):
+        self.assertEqual(self._send(self.net).status_code, 201)
+        self.assertEqual(self._send(self.acc).status_code, 201)
+        self.assertEqual(self._send(self.acc).status_code, 409)   # but not the same one twice
+
+    def test_a_finals_send_needs_a_course_with_an_exam(self):
+        self.assertEqual(self._c().post('/api/admin/campaigns/finals/', {}, format='json').status_code, 400)
+        self.assertEqual(self._send(self.none).status_code, 400)
+        self.assertEqual(Campaign.objects.count(), 0)
+
+    def test_finals_stay_out_of_the_library_grid(self):
+        kinds = [t['kind'] for t in self._c().get('/api/admin/campaigns/templates/').data]
+        self.assertNotIn('finals', kinds)

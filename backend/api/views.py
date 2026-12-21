@@ -1737,6 +1737,7 @@ def _campaign_json(c, with_recipients=True):
     data = {
         'id': c.id, 'kind': c.kind, 'title': t.title if t else c.get_kind_display(),
         'percent': c.percent, 'filters': c.filters or {},
+        'course_id': c.course_id, 'course_name': c.course.name if c.course_id else '',
         'valid_until': c.valid_until, 'valid_until_text': campaigns.until_text(c.valid_until),
         'created_at': c.created_at, 'stats': campaigns.stats(c),
     }
@@ -1765,7 +1766,30 @@ class AdminCampaignTemplatesView(APIView):
         return Response([{
             'kind': t.kind, 'title': t.title, 'who': t.who,
             'percent': t.percent, 'days': t.days, 'count': campaigns.count(t.kind),
-        } for t in campaigns.TEMPLATES.values()])
+        } for t in campaigns.TEMPLATES.values() if t.listed])
+
+
+class AdminFinalsScheduleView(APIView):
+    """The finals campaign plan: every course with a final exam, when its
+    'complete the set' email is due (3 days before the exam), how many students
+    own part of it right now, and what its campaign did if already sent."""
+    permission_classes = [IsAdmin]
+
+    def get(self, request):
+        from . import campaigns
+        today = timezone.localdate()
+        rows = []
+        for r in campaigns.finals_schedule(today):
+            c = r['campaign']
+            rows.append({
+                'course_id': r['course'].pk, 'course': r['course'].name,
+                'first_exam': r['first_exam'], 'last_exam': r['last_exam'],
+                'send_on': r['send_on'], 'partial': r['partial'], 'state': r['state'],
+                'campaign': ({'id': c.id, 'created_at': c.created_at, 'stats': campaigns.stats(c)}
+                             if c else None),
+            })
+        return Response({'today': today, 'percent': campaigns.FINALS_PERCENT,
+                         'lead_days': campaigns.FINALS_LEAD_DAYS, 'courses': rows})
 
 
 class AdminCampaignKindView(APIView):
@@ -1793,7 +1817,9 @@ class AdminCampaignKindView(APIView):
         except ValueError as exc:
             return Response({'detail': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         rows, facts = campaigns.audience(kind, opts)
-        until = campaigns.until_text(campaigns.valid_until(opts['days']))
+        until = campaigns.until_text(
+            campaigns.finals_valid_until(opts['course']) if kind == Campaign.FINALS
+            else campaigns.valid_until(opts['days']))
         counts = Counter(r['segment'] for r in rows)
         previews = {}
         for seg in dict.fromkeys(r['segment'] for r in rows):
@@ -1806,6 +1832,8 @@ class AdminCampaignKindView(APIView):
             previews[seg] = {'to': sample['user'].name, **mail}
         return Response({
             'kind': kind, 'title': t.title, 'who': t.who,
+            'course_id': opts['course'].pk if opts['course'] else None,
+            'course_name': opts['course'].name if opts['course'] else '',
             'percent': opts['percent'], 'days': opts['days'],
             'default_percent': t.percent, 'default_days': t.days,
             'valid_until_text': until,
@@ -1827,8 +1855,11 @@ class AdminCampaignKindView(APIView):
         except ValueError as exc:
             return Response({'detail': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         # A double click must not make a second campaign a moment later.
-        if Campaign.objects.filter(kind=kind,
-                                   created_at__gte=timezone.now() - timedelta(minutes=2)).exists():
+        recent = Campaign.objects.filter(kind=kind,
+                                         created_at__gte=timezone.now() - timedelta(minutes=2))
+        if kind == Campaign.FINALS:
+            recent = recent.filter(course=opts['course'])   # other courses may go meanwhile
+        if recent.exists():
             return Response({'detail': 'This campaign was just sent. Give it a minute, then refresh.'},
                             status=status.HTTP_409_CONFLICT)
         campaign = campaigns.create(kind, request.user, opts)
