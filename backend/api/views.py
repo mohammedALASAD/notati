@@ -1766,20 +1766,26 @@ class AdminCampaignTemplatesView(APIView):
         return Response([{
             'kind': t.kind, 'title': t.title, 'who': t.who,
             'percent': t.percent, 'days': t.days, 'count': campaigns.count(t.kind),
-        } for t in campaigns.TEMPLATES.values() if t.listed])
+            'planner': t.planner,
+        } for t in campaigns.TEMPLATES.values()])
 
 
-class AdminFinalsScheduleView(APIView):
-    """The finals campaign plan: every course with a final exam, when its
-    'complete the set' email is due (3 days before the exam), how many students
-    own part of it right now, and what its campaign did if already sent."""
+class AdminExamScheduleView(APIView):
+    """An exam campaign's plan (?kind=finals or midterms): the current period,
+    every course with an exam in it, when its 'complete the set' email is due,
+    how many students own part of it right now, and what its campaign did if
+    already sent this period. period is null when there are no dates yet."""
     permission_classes = [IsAdmin]
 
     def get(self, request):
         from . import campaigns
+        kind = request.query_params.get('kind', Campaign.FINALS)
+        if kind not in campaigns.EXAM_KINDS:
+            return Response({'detail': 'Unknown exam campaign.'}, status=status.HTTP_400_BAD_REQUEST)
         today = timezone.localdate()
+        period = campaigns.exam_period(kind)
         rows = []
-        for r in campaigns.finals_schedule(today):
+        for r in campaigns.exam_schedule(kind, today):
             c = r['campaign']
             rows.append({
                 'course_id': r['course'].pk, 'course': r['course'].name,
@@ -1788,8 +1794,12 @@ class AdminFinalsScheduleView(APIView):
                 'campaign': ({'id': c.id, 'created_at': c.created_at, 'stats': campaigns.stats(c)}
                              if c else None),
             })
-        return Response({'today': today, 'percent': campaigns.FINALS_PERCENT,
-                         'lead_days': campaigns.FINALS_LEAD_DAYS, 'courses': rows})
+        return Response({
+            'kind': kind, 'today': today,
+            'period': ({'name': period['name'], 'percent': period['percent'],
+                        'lead_days': period['lead_days']} if period else None),
+            'courses': rows,
+        })
 
 
 class AdminCampaignKindView(APIView):
@@ -1818,7 +1828,7 @@ class AdminCampaignKindView(APIView):
             return Response({'detail': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         rows, facts = campaigns.audience(kind, opts)
         until = campaigns.until_text(
-            campaigns.finals_valid_until(opts['course']) if kind == Campaign.FINALS
+            campaigns.exam_valid_until(opts['course'], kind) if kind in campaigns.EXAM_KINDS
             else campaigns.valid_until(opts['days']))
         counts = Counter(r['segment'] for r in rows)
         previews = {}
@@ -1835,7 +1845,9 @@ class AdminCampaignKindView(APIView):
             'course_id': opts['course'].pk if opts['course'] else None,
             'course_name': opts['course'].name if opts['course'] else '',
             'percent': opts['percent'], 'days': opts['days'],
-            'default_percent': t.percent, 'default_days': t.days,
+            'default_percent': (campaigns.exam_period(kind)['percent']
+                                if kind in campaigns.EXAM_KINDS else t.percent),
+            'default_days': t.days,
             'valid_until_text': until,
             'counts': {k: counts.get(k, 0) for k in (
                 ('previewed', 'cold', 'cancelled') if kind == Campaign.WINBACK else ('main',))},
@@ -1857,7 +1869,7 @@ class AdminCampaignKindView(APIView):
         # A double click must not make a second campaign a moment later.
         recent = Campaign.objects.filter(kind=kind,
                                          created_at__gte=timezone.now() - timedelta(minutes=2))
-        if kind == Campaign.FINALS:
+        if kind in campaigns.EXAM_KINDS:
             recent = recent.filter(course=opts['course'])   # other courses may go meanwhile
         if recent.exists():
             return Response({'detail': 'This campaign was just sent. Give it a minute, then refresh.'},

@@ -3857,7 +3857,8 @@ class CampaignLibraryTests(TestCase):
 
     def test_the_library_lists_every_campaign_with_its_live_count(self):
         rows = {r['kind']: r for r in self._c().get('/api/admin/campaigns/templates/').data}
-        self.assertEqual(set(rows), {'winback', 'lapsed', 'finish', 'loyal', 'reviewer', 'semester'})
+        self.assertEqual(set(rows), {'winback', 'lapsed', 'finish', 'loyal', 'reviewer', 'semester',
+                                     'finals', 'midterms'})
         self.assertEqual(rows['winback']['count'], 1)
         self.assertEqual(rows['semester']['count'], 5)
         # Live: one more student signs up, the count follows.
@@ -4010,9 +4011,9 @@ class FinalsCampaignTests(TestCase):
         self.assertIsNone(exam_dates('E-commerce: Digital Markets'))
 
     def test_two_codes_with_different_exams_send_before_the_first_and_last_until_the_last(self):
-        from .campaigns import exam_dates, finals_schedule
+        from .campaigns import exam_dates, exam_schedule
         self.assertEqual(exam_dates('ACC112 / ACA112'), (date(2026, 12, 24), date(2026, 12, 26)))
-        row = next(r for r in finals_schedule(date(2026, 12, 21)) if r['course'] == self.acc)
+        row = next(r for r in exam_schedule('finals', date(2026, 12, 21)) if r['course'] == self.acc)
         self.assertEqual(row['send_on'], date(2026, 12, 21))
         resp = self._send(self.acc)
         until = timezone.localtime(Campaign.objects.get().valid_until)
@@ -4020,14 +4021,14 @@ class FinalsCampaignTests(TestCase):
         self.assertEqual(resp.data['campaign']['valid_until_text'], '26 December')
 
     def test_the_schedule_says_what_is_due(self):
-        from .campaigns import finals_schedule
-        rows = {r['course'].name: r for r in finals_schedule(date(2026, 12, 21))}
+        from .campaigns import exam_schedule
+        rows = {r['course'].name: r for r in exam_schedule('finals', date(2026, 12, 21))}
         self.assertNotIn('E-commerce: Digital Markets', rows)
         self.assertEqual(rows['ACC112 / ACA112']['state'], 'due')
         self.assertEqual(rows['ITNE110 / ITCE101']['state'], 'upcoming')
         self.assertEqual(rows['ITNE110 / ITCE101']['send_on'], date(2026, 12, 28))
         self.assertEqual(rows['ITNE110 / ITCE101']['partial'], 1)
-        later = {r['course'].name: r for r in finals_schedule(date(2026, 12, 30))}
+        later = {r['course'].name: r for r in exam_schedule('finals', date(2026, 12, 30))}
         self.assertEqual(later['ACC112 / ACA112']['state'], 'over')
         self.assertEqual(later['ITNE110 / ITCE101']['state'], 'due')
 
@@ -4052,7 +4053,7 @@ class FinalsCampaignTests(TestCase):
         self._send(self.net)
         c = Campaign.objects.get()
         self.assertEqual((c.kind, c.course), ('finals', self.net))
-        data = self._c().get('/api/admin/campaigns/finals-schedule/').data
+        data = self._c().get('/api/admin/campaigns/exam-schedule/?kind=finals').data
         row = next(r for r in data['courses'] if r['course_id'] == self.net.pk)
         self.assertEqual(row['state'], 'sent')
         self.assertEqual(row['campaign']['stats']['emailed'], 1)
@@ -4067,6 +4068,72 @@ class FinalsCampaignTests(TestCase):
         self.assertEqual(self._send(self.none).status_code, 400)
         self.assertEqual(Campaign.objects.count(), 0)
 
-    def test_finals_stay_out_of_the_library_grid(self):
-        kinds = [t['kind'] for t in self._c().get('/api/admin/campaigns/templates/').data]
-        self.assertNotIn('finals', kinds)
+    def test_finals_and_midterms_are_boxes_in_the_library(self):
+        rows = {t['kind']: t for t in self._c().get('/api/admin/campaigns/templates/').data}
+        self.assertTrue(rows['finals']['planner'])
+        self.assertTrue(rows['midterms']['planner'])
+        self.assertFalse(rows['winback']['planner'])
+        self.assertEqual(rows['midterms']['count'], 0)          # no midterm dates yet
+
+    def test_a_campaign_from_an_earlier_period_does_not_count_as_sent(self):
+        from .campaigns import exam_schedule
+        Campaign.objects.create(kind='finals', course=self.net, percent=20,
+                                valid_until=timezone.now(), filters={'period': 'finals-2025-26-s2'})
+        Campaign.objects.update(created_at=timezone.now() - timedelta(days=30))
+        row = next(r for r in exam_schedule('finals', date(2026, 12, 29)) if r['course'] == self.net)
+        self.assertEqual(row['state'], 'due')
+        self._send(self.net)
+        self.assertTrue(Campaign.objects.filter(course=self.net,
+                                                filters__period='finals-2026-27-s1').exists())
+        row = next(r for r in exam_schedule('finals', date(2026, 12, 29)) if r['course'] == self.net)
+        self.assertEqual(row['state'], 'sent')
+
+
+class MidtermCampaignTests(TestCase):
+    """Midterms work exactly like finals, from their own period of dates."""
+
+    PERIODS = {
+        'finals': None,
+        'midterms': {'key': 'midterms-test', 'name': 'Midterms · Test', 'percent': 15,
+                     'lead_days': 2, 'exams': [{'codes': ['ITNE233'], 'date': '2027-03-10'}]},
+    }
+
+    def setUp(self):
+        self.admin = User.objects.create_user('admin@x.com', 'pw', name='Admin', role='admin')
+        self.course = Course.objects.create(name='ITNE233', college='IT')
+        notes = [Note.objects.create(course=self.course, chapter_number=i, chapter_title=f'Ch {i}',
+                                     price=Decimal('1.000')) for i in (1, 2, 3)]
+        self.part = User.objects.create_user('part@x.com', 'pw', name='Noor')
+        Access.objects.create(user=self.part, note=notes[0], price=Decimal('1.000'))
+        p = patch('api.campaigns.exam_periods', return_value=self.PERIODS)
+        p.start(); self.addCleanup(p.stop)
+
+    def _c(self):
+        c = APIClient(); c.force_authenticate(self.admin); return c
+
+    def test_the_plan_uses_the_midterm_dates_and_lead_days(self):
+        data = self._c().get('/api/admin/campaigns/exam-schedule/?kind=midterms').data
+        self.assertEqual(data['period']['name'], 'Midterms · Test')
+        row = data['courses'][0]
+        self.assertEqual((row['course'], str(row['send_on']), row['partial']), ('ITNE233', '2027-03-08', 1))
+
+    def test_a_midterm_send_uses_the_period_percent_and_midterm_wording(self):
+        with patch('api.emails.send_campaign_batch', side_effect=lambda ms: [''] * len(ms)) as s:
+            resp = self._c().post('/api/admin/campaigns/midterms/', {'course': self.course.pk},
+                                  format='json')
+        self.assertEqual(resp.status_code, 201, resp.data)
+        m = s.call_args[0][0][0]
+        self.assertEqual(m['subject'], 'Complete your ITNE233 notes before the midterm: 15% off')
+        self.assertIn('Your midterm is coming up', m['html'])
+        r = CampaignRecipient.objects.select_related('code', 'campaign').get()
+        self.assertTrue(r.code.code.startswith('MIDTERM-'))
+        self.assertEqual(r.code.percent, 15)
+        self.assertEqual(timezone.localtime(r.campaign.valid_until).date(), date(2027, 3, 10))
+
+    def test_no_finals_dates_means_no_finals_sends(self):
+        resp = self._c().post('/api/admin/campaigns/finals/', {'course': self.course.pk}, format='json')
+        self.assertEqual(resp.status_code, 400)
+        self.assertIn('no final exam dates', resp.data['detail'])
+        data = self._c().get('/api/admin/campaigns/exam-schedule/?kind=finals').data
+        self.assertIsNone(data['period'])
+        self.assertEqual(data['courses'], [])

@@ -503,9 +503,10 @@
       const qs = q.toString();
       return req('GET', `/admin/campaigns/${encodeURIComponent(kind)}/${qs ? '?' + qs : ''}`);
     },
-    // The finals plan: every course with an exam, when its email is due.
-    async getFinalsSchedule() {
-      return req('GET', '/admin/campaigns/finals-schedule/');
+    // An exam campaign's plan ('finals' or 'midterms'): every course with an
+    // exam in the current period, when its email is due.
+    async getExamSchedule(kind) {
+      return req('GET', `/admin/campaigns/exam-schedule/?kind=${encodeURIComponent(kind)}`);
     },
     async sendCampaign(kind, opts = {}) {
       return req('POST', `/admin/campaigns/${encodeURIComponent(kind)}/`, opts);

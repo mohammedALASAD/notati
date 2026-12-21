@@ -4008,7 +4008,7 @@ function CampaignComposer({ kind, course, onSent, onClose }) {
   }
 
   const isWinback = kind === 'winback';
-  const isFinals = kind === 'finals';
+  const isFinals = kind === 'finals' || kind === 'midterms';   // exam campaigns
   const whatsapp = isWinback ? data.counts.cancelled : 0;
   const emailCount = data.total - whatsapp;
   const previewKeys = Object.keys(data.previews);
@@ -4222,8 +4222,9 @@ function _detailText(kind, detail) {
   return detail;
 }
 
-/* Finals: complete the set. Every course with a final exam, earliest first.
-   Its email is due 3 days before the exam; the admin presses Set up → Send. */
+/* Exam campaigns (finals, midterms): complete the set. Every course with an
+   exam in the current period, earliest first. Its email is due a few days
+   before the exam; the admin presses Set up → Send. */
 const _FINALS_STATE = {
   due:      { label: 'Due today',  bg: 'rgba(196, 140, 40, .16)', fg: 'var(--notati-amber)' },
   upcoming: { label: 'Upcoming',   bg: 'var(--bg-card-2)',       fg: 'var(--fg-3)' },
@@ -4236,16 +4237,35 @@ function _dayText(iso) {
   return d.toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' });
 }
 
-function FinalsPlanner({ version, open, onPick }) {
+function ExamPlanner({ kind, version, open, onPick, onClose }) {
   const { toast } = useToast();
   const [data, setData] = useStateAd(null);
   const [showAll, setShowAll] = useStateAd(false);
   useEffectAd(() => {
-    NotatiAPI.getFinalsSchedule()
+    setData(null);
+    NotatiAPI.getExamSchedule(kind)
       .then(setData)
-      .catch(e => toast.error('Could not load the finals plan', e.message));
-  }, [version]);
+      .catch(e => toast.error('Could not load the exam plan', e.message));
+  }, [kind, version]);
   if (!data) return <PageLoader rows={3}/>;
+
+  const word = kind === 'midterms' ? 'midterm' : 'final';
+  const title = kind === 'midterms' ? 'Midterms: complete the set' : 'Finals: complete the set';
+  const p = data.period;
+  if (!p) {
+    return (
+      <section className="panel" style={{ marginTop: 16 }}>
+        <div className="panel-head" style={{ justifyContent: 'space-between' }}>
+          <h3 style={{ margin: 0 }}>{title}</h3>
+          <button className="btn btn-soft btn-sm" onClick={onClose}>Close</button>
+        </div>
+        <div className="panel-body">
+          <EmptyState title={`No ${word} exam dates yet`}
+                      message={`Send Claude the ${word} exam sheet when it comes out; this plan fills in from it, with the right students at that time.`}/>
+        </div>
+      </section>
+    );
+  }
 
   const rows = data.courses;
   const due = rows.filter(r => r.state === 'due' && r.partial > 0);
@@ -4253,15 +4273,16 @@ function FinalsPlanner({ version, open, onPick }) {
   const shown = showAll ? rows : live;
 
   return (
-    <section className="panel">
-      <div className="panel-head" style={{ flexWrap: 'wrap', gap: 8 }}>
+    <section className="panel" style={{ marginTop: 16 }}>
+      <div className="panel-head" style={{ flexWrap: 'wrap', gap: 8, justifyContent: 'space-between' }}>
         <div>
-          <h3 style={{ margin: 0 }}>Finals: complete the set</h3>
+          <h3 style={{ margin: 0 }}>{title}</h3>
           <p style={{ margin: '4px 0 0', fontSize: 13, color: 'var(--fg-3)' }}>
-            Students who own part of a course get {data.percent}% off the rest, {data.lead_days} days
-            before that course's exam. Each code works until the end of the exam day.
+            {p.name}. Students who own part of a course get {p.percent}% off, {p.lead_days} days
+            before that course's {word} exam. Each code works until the end of the exam day.
           </p>
         </div>
+        <button className="btn btn-soft btn-sm" onClick={onClose}>Close</button>
       </div>
       <div className="panel-body">
         <p style={{ margin: '0 0 12px', fontSize: 14, fontWeight: 600,
@@ -4333,7 +4354,7 @@ function CampaignLibrary({ version, active, onPick }) {
   return (
     <div style={{ display: 'grid', gap: 12, gridTemplateColumns: 'repeat(auto-fill, minmax(240px, 1fr))' }}>
       {rows.map(t => (
-        <button key={t.kind} type="button" onClick={() => onPick(t.kind)}
+        <button key={t.kind} type="button" onClick={() => onPick(t.kind, t.planner)}
                 style={{ textAlign: 'left', cursor: 'pointer', font: 'inherit', color: 'var(--fg-1)',
                          background: active === t.kind ? 'var(--bg-card-2)' : 'var(--bg-card)',
                          border: `1px solid ${active === t.kind ? 'var(--notati-walnut)' : 'var(--border-1)'}`,
@@ -4345,7 +4366,9 @@ function CampaignLibrary({ version, active, onPick }) {
           </div>
           <span style={{ fontSize: 13, color: 'var(--fg-3)', lineHeight: 1.5, flex: 1 }}>{t.who}</span>
           <span style={{ fontSize: 12, color: 'var(--fg-2)', fontWeight: 600 }}>
-            {t.percent}% off · {t.days} days · {active === t.kind ? 'open below' : 'Set up →'}
+            {t.planner
+              ? `${t.percent}% off · ${t.days} days before each exam · ${active === t.kind ? 'open below' : 'Open →'}`
+              : `${t.percent}% off · ${t.days} days · ${active === t.kind ? 'open below' : 'Set up →'}`}
           </span>
         </button>
       ))}
@@ -4488,8 +4511,14 @@ function CampaignsManager() {
       .finally(() => setLoading(false));
   }, [version]);
   const [active,    setActive]    = useStateAd(null);
-  const [finalsFor, setFinalsFor] = useStateAd(null);   // course id of the open finals composer
+  const [planner,   setPlanner]   = useStateAd(null);   // 'finals' | 'midterms' plan open
+  const [examFor,   setExamFor]   = useStateAd(null);   // course id of the open exam composer
   const refresh = () => setVersion(v => v + 1);
+  const pick = (kind, isPlanner) => {
+    setExamFor(null);
+    if (isPlanner) { setActive(null); setPlanner(p => (p === kind ? null : kind)); }
+    else { setPlanner(null); setActive(a => (a === kind ? null : kind)); }
+  };
 
   return (
     <div>
@@ -4499,16 +4528,17 @@ function CampaignsManager() {
           <p className="sub">Ready-made offers by email, each student with a code of their own. Every group is worked out from today's data, so the numbers change as students sign up and buy.</p>
         </div>
       </div>
-      <FinalsPlanner version={version} open={finalsFor}
-                     onPick={id => { setActive(null); setFinalsFor(f => (f === id ? null : id)); }}/>
-      {finalsFor && (
-        <CampaignComposer key={`finals-${finalsFor}-${version}`} kind="finals" course={finalsFor}
-                          onClose={() => setFinalsFor(null)}
-                          onSent={() => { setFinalsFor(null); refresh(); }}/>
+      <CampaignLibrary version={version} active={active || planner} onPick={pick}/>
+      {planner && (
+        <ExamPlanner kind={planner} version={version} open={examFor}
+                     onClose={() => { setPlanner(null); setExamFor(null); }}
+                     onPick={id => setExamFor(f => (f === id ? null : id))}/>
       )}
-      <h2 style={{ margin: '32px 0 12px', font: 'var(--type-h3)' }}>Ready-made campaigns</h2>
-      <CampaignLibrary version={version} active={active}
-                       onPick={k => { setFinalsFor(null); setActive(a => (a === k ? null : k)); }}/>
+      {planner && examFor && (
+        <CampaignComposer key={`${planner}-${examFor}-${version}`} kind={planner} course={examFor}
+                          onClose={() => setExamFor(null)}
+                          onSent={() => { setExamFor(null); refresh(); }}/>
+      )}
       {active && (
         <CampaignComposer key={`${active}-${version}`} kind={active}
                           onClose={() => setActive(null)}

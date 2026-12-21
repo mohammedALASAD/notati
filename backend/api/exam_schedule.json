@@ -1,0 +1,284 @@
+{
+ "_about": "Exam dates for the Finals / Midterms campaigns. Each period: a name, a key that must change every new period (so last period's sends never count as done), the default percent, how many days before the exam the email is due, and the exams (course codes sharing one exam, and its date). A Notati course is matched by any code in its name. Replace a period when a new exam sheet arrives; set it to null when there is none.",
+ "finals": {
+  "key": "finals-2026-27-s1",
+  "name": "Finals · First Semester 2026/27",
+  "percent": 20,
+  "lead_days": 3,
+  "exams": [
+   {
+    "codes": [
+     "ACA112"
+    ],
+    "date": "2026-12-24"
+   },
+   {
+    "codes": [
+     "ITNE240"
+    ],
+    "date": "2026-12-24"
+   },
+   {
+    "codes": [
+     "ECON140"
+    ],
+    "date": "2026-12-24"
+   },
+   {
+    "codes": [
+     "MGT230"
+    ],
+    "date": "2026-12-24"
+   },
+   {
+    "codes": [
+     "ITCY201"
+    ],
+    "date": "2026-12-24"
+   },
+   {
+    "codes": [
+     "LAW401"
+    ],
+    "date": "2026-12-24"
+   },
+   {
+    "codes": [
+     "ITIS362"
+    ],
+    "date": "2026-12-24"
+   },
+   {
+    "codes": [
+     "LAW303"
+    ],
+    "date": "2026-12-24"
+   },
+   {
+    "codes": [
+     "ACC231"
+    ],
+    "date": "2026-12-26"
+   },
+   {
+    "codes": [
+     "ITCY460"
+    ],
+    "date": "2026-12-26"
+   },
+   {
+    "codes": [
+     "ACC112"
+    ],
+    "date": "2026-12-26"
+   },
+   {
+    "codes": [
+     "ITIS204"
+    ],
+    "date": "2026-12-26"
+   },
+   {
+    "codes": [
+     "MKT362"
+    ],
+    "date": "2026-12-26"
+   },
+   {
+    "codes": [
+     "ITNE231",
+     "ITCE314"
+    ],
+    "date": "2026-12-27"
+   },
+   {
+    "codes": [
+     "ITIS322",
+     "ITIS321"
+    ],
+    "date": "2026-12-27"
+   },
+   {
+    "codes": [
+     "ITCY480"
+    ],
+    "date": "2026-12-27"
+   },
+   {
+    "codes": [
+     "ITSE201"
+    ],
+    "date": "2026-12-27"
+   },
+   {
+    "codes": [
+     "ITCY351"
+    ],
+    "date": "2026-12-28"
+   },
+   {
+    "codes": [
+     "ITCY493"
+    ],
+    "date": "2026-12-28"
+   },
+   {
+    "codes": [
+     "ITNE341"
+    ],
+    "date": "2026-12-28"
+   },
+   {
+    "codes": [
+     "MKT268"
+    ],
+    "date": "2026-12-28"
+   },
+   {
+    "codes": [
+     "ITNE481"
+    ],
+    "date": "2026-12-28"
+   },
+   {
+    "codes": [
+     "ITIS252"
+    ],
+    "date": "2026-12-28"
+   },
+   {
+    "codes": [
+     "MGT233"
+    ],
+    "date": "2026-12-29"
+   },
+   {
+    "codes": [
+     "MKT462"
+    ],
+    "date": "2026-12-29"
+   },
+   {
+    "codes": [
+     "ITIS103"
+    ],
+    "date": "2026-12-29"
+   },
+   {
+    "codes": [
+     "ITNE233"
+    ],
+    "date": "2026-12-29"
+   },
+   {
+    "codes": [
+     "ITCY470",
+     "ITIS466"
+    ],
+    "date": "2026-12-29"
+   },
+   {
+    "codes": [
+     "ITCE248",
+     "ITCE352"
+    ],
+    "date": "2026-12-30"
+   },
+   {
+    "codes": [
+     "ITNE352"
+    ],
+    "date": "2026-12-30"
+   },
+   {
+    "codes": [
+     "LAW227"
+    ],
+    "date": "2026-12-30"
+   },
+   {
+    "codes": [
+     "FIN221"
+    ],
+    "date": "2026-12-30"
+   },
+   {
+    "codes": [
+     "LAW106"
+    ],
+    "date": "2026-12-30"
+   },
+   {
+    "codes": [
+     "LAW327"
+    ],
+    "date": "2026-12-30"
+   },
+   {
+    "codes": [
+     "ITIS266",
+     "ITIS265"
+    ],
+    "date": "2026-12-30"
+   },
+   {
+    "codes": [
+     "ACC113"
+    ],
+    "date": "2026-12-31"
+   },
+   {
+    "codes": [
+     "ITIS213"
+    ],
+    "date": "2026-12-31"
+   },
+   {
+    "codes": [
+     "ITCC240"
+    ],
+    "date": "2026-12-31"
+   },
+   {
+    "codes": [
+     "ITNE110",
+     "ITCE101"
+    ],
+    "date": "2026-12-31"
+   },
+   {
+    "codes": [
+     "MKT261"
+    ],
+    "date": "2026-12-31"
+   },
+   {
+    "codes": [
+     "ITCY441",
+     "ITNE350"
+    ],
+    "date": "2027-01-02"
+   },
+   {
+    "codes": [
+     "ITCS342"
+    ],
+    "date": "2027-01-02"
+   },
+   {
+    "codes": [
+     "ITNE241",
+     "ITCE416"
+    ],
+    "date": "2027-01-02"
+   },
+   {
+    "codes": [
+     "MKT465"
+    ],
+    "date": "2027-01-02"
+   }
+  ]
+ },
+ "midterms": null
+}

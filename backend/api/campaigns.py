@@ -20,10 +20,12 @@ The win-back campaign (never bought) splits its students three ways:
 
 The others have one group each ('main').
 """
+import json
 import re
 import secrets
 from collections import Counter, defaultdict
 from dataclasses import dataclass
+from pathlib import Path
 from datetime import date, datetime, time, timedelta
 from typing import Callable
 
@@ -227,33 +229,38 @@ def semester_audience():
     return [_row(u, course=bought.get(u.pk) or looked.get(u.pk, '')) for u in students]
 
 
-# ── Finals: complete the set ──────────────────────────────────────────────────
-# Final exams, First Semester 2026/2027, from the University of Bahrain
-# schedule. Each entry is the course codes sharing one exam and its date. A
-# Notati course is matched by any code in its name, so 'ITNE110 / ITCE101'
-# picks up the ITNE110 / ITCE101 exam. Replace this list each semester.
-FINALS_PERCENT = 20
-FINALS_LEAD_DAYS = 3          # the email goes this many days before the exam
-EXAMS = [
-    (('ACA112',), '2026-12-24'), (('ITNE240',), '2026-12-24'), (('ECON140',), '2026-12-24'),
-    (('MGT230',), '2026-12-24'), (('ITCY201',), '2026-12-24'), (('LAW401',), '2026-12-24'),
-    (('ITIS362',), '2026-12-24'), (('LAW303',), '2026-12-24'),
-    (('ACC231',), '2026-12-26'), (('ITCY460',), '2026-12-26'), (('ACC112',), '2026-12-26'),
-    (('ITIS204',), '2026-12-26'), (('MKT362',), '2026-12-26'),
-    (('ITNE231', 'ITCE314'), '2026-12-27'), (('ITIS322', 'ITIS321'), '2026-12-27'),
-    (('ITCY480',), '2026-12-27'), (('ITSE201',), '2026-12-27'),
-    (('ITCY351',), '2026-12-28'), (('ITCY493',), '2026-12-28'), (('ITNE341',), '2026-12-28'),
-    (('MKT268',), '2026-12-28'), (('ITNE481',), '2026-12-28'), (('ITIS252',), '2026-12-28'),
-    (('MGT233',), '2026-12-29'), (('MKT462',), '2026-12-29'), (('ITIS103',), '2026-12-29'),
-    (('ITNE233',), '2026-12-29'), (('ITCY470', 'ITIS466'), '2026-12-29'),
-    (('ITCE248', 'ITCE352'), '2026-12-30'), (('ITNE352',), '2026-12-30'),
-    (('LAW227',), '2026-12-30'), (('FIN221',), '2026-12-30'), (('LAW106',), '2026-12-30'),
-    (('LAW327',), '2026-12-30'), (('ITIS266', 'ITIS265'), '2026-12-30'),
-    (('ACC113',), '2026-12-31'), (('ITIS213',), '2026-12-31'), (('ITCC240',), '2026-12-31'),
-    (('ITNE110', 'ITCE101'), '2026-12-31'), (('MKT261',), '2026-12-31'),
-    (('ITCY441', 'ITNE350'), '2027-01-02'), (('ITCS342',), '2027-01-02'),
-    (('ITNE241', 'ITCE416'), '2027-01-02'), (('MKT465',), '2027-01-02'),
-]
+# ── Exams: complete the set (finals and midterms) ─────────────────────────────
+# The exam dates live in exam_schedule.json — one period for finals, one for
+# midterms — so a new semester's sheet replaces data, not code. Each Notati
+# course is matched to an exam by any course code in its name, so
+# 'ITNE110 / ITCE101' picks up the ITNE110 / ITCE101 exam.
+EXAM_KINDS = (Campaign.FINALS, Campaign.MIDTERMS)
+_SCHEDULE_FILE = Path(__file__).with_name('exam_schedule.json')
+_schedule_cache = {'mtime': None, 'data': {}}
+
+
+def exam_periods():
+    """{'finals': {...} or None, 'midterms': {...} or None}, re-read only when
+    the file changes."""
+    try:
+        mtime = _SCHEDULE_FILE.stat().st_mtime
+    except OSError:
+        return {}
+    if _schedule_cache['mtime'] != mtime:
+        _schedule_cache['data'] = json.loads(_SCHEDULE_FILE.read_text(encoding='utf-8'))
+        _schedule_cache['mtime'] = mtime
+    return _schedule_cache['data']
+
+
+def exam_period(kind):
+    """The current period for 'finals' or 'midterms', or None if no dates."""
+    p = exam_periods().get(kind)
+    if not p or not p.get('exams'):
+        return None
+    return {'key': p['key'], 'name': p['name'], 'percent': int(p.get('percent', 20)),
+            'lead_days': int(p.get('lead_days', 3)),
+            'exams': [(tuple(e['codes']), date.fromisoformat(e['date'])) for e in p['exams']]}
+
 
 _CODE = re.compile(r'([A-Za-z]{2,})\s*(\d{3})(?!\d)')
 
@@ -263,23 +270,27 @@ def course_codes(name):
     return {(a + b).upper() for a, b in _CODE.findall(name or '')}
 
 
-def exam_dates(course_name):
-    """(first, last) exam date of a Notati course, or None if it has no exam.
-    A course listing two codes with different exams (ACC112 / ACA112) gets
-    both: the email goes before the first, the code lasts until the last, so
-    nobody's code runs out before their own exam."""
+def exam_dates(course_name, kind=Campaign.FINALS):
+    """(first, last) exam date of a Notati course in the current period, or
+    None. A course listing two codes with different exams (ACC112 / ACA112)
+    gets both: the email goes before the first, the code lasts until the last,
+    so nobody's code runs out before their own exam."""
+    period = exam_period(kind)
+    if not period:
+        return None
     codes = course_codes(course_name)
-    dates = sorted(date.fromisoformat(d) for exam_codes, d in EXAMS if codes & set(exam_codes))
+    dates = sorted(d for exam_codes, d in period['exams']
+                   if codes & {c.upper().replace(' ', '') for c in exam_codes})
     return (dates[0], dates[-1]) if dates else None
 
 
-def finals_valid_until(course):
+def exam_valid_until(course, kind):
     """The end of the course's (last) exam day, Bahrain time."""
-    _, last = exam_dates(course.name)
+    _, last = exam_dates(course.name, kind)
     return timezone.make_aware(datetime.combine(last, time(23, 59, 59)))
 
 
-def finals_audience(course_id):
+def exam_audience(course_id):
     """Students who own some of this course's paid chapters but not all of
     them. The detail reads '2 of 7'."""
     course = Course.objects.filter(pk=course_id).first()
@@ -293,9 +304,18 @@ def finals_audience(course_id):
     return [_row(u, course=course.name, detail=f'{owned[u.pk]} of {total}') for u in students]
 
 
-def finals_schedule(today=None):
-    """Every course with paid chapters and a final exam, earliest exam first:
-    when its email is due, how many own part of it, and its campaign if sent."""
+def _period_campaigns(kind, period):
+    """This period's campaigns of a kind — earlier periods never count as sent."""
+    return Campaign.objects.filter(kind=kind, filters__period=period['key'])
+
+
+def exam_schedule(kind, today=None):
+    """Every course with paid chapters and an exam in the current period,
+    earliest exam first: when its email is due, how many own part of it, and
+    its campaign if sent this period. Empty if the period has no dates."""
+    period = exam_period(kind)
+    if not period:
+        return []
     today = today or timezone.localdate()
     totals = dict(Note.objects.filter(price__gt=0).values('course_id')
                   .annotate(n=Count('id')).values_list('course_id', 'n'))
@@ -306,16 +326,14 @@ def finals_schedule(today=None):
                         .values_list('user_id', 'note__course_id', 'n')):
         if uid in eligible and n < totals.get(cid, 0):
             partial[cid] += 1
-    sent = {}
-    for c in Campaign.objects.filter(kind=Campaign.FINALS).order_by('created_at'):
-        sent[c.course_id] = c
+    sent = {c.course_id: c for c in _period_campaigns(kind, period).order_by('created_at')}
     rows = []
     for course in Course.objects.filter(pk__in=totals):
-        dates = exam_dates(course.name)
+        dates = exam_dates(course.name, kind)
         if not dates:
             continue
         first, last = dates
-        send_on = first - timedelta(days=FINALS_LEAD_DAYS)
+        send_on = first - timedelta(days=period['lead_days'])
         campaign = sent.get(course.pk)
         if last < today:
             state = 'over'
@@ -343,7 +361,7 @@ class Template:
     days: int
     prefix: str            # start of every code, so a code says where it came from
     audience: Callable
-    listed: bool = True    # shown in the library; finals live in their own panel
+    planner: bool = False  # sent course by course from an exam plan, not in one go
 
 
 TEMPLATES = {t.kind: t for t in [
@@ -365,8 +383,11 @@ TEMPLATES = {t.kind: t for t in [
              'Every student. One offer to start the semester.', 10, 7, 'TERM',
              semester_audience),
     Template(Campaign.FINALS, 'Finals: complete the set',
-             'Own some chapters of a course with a final exam coming, not all of them.',
-             FINALS_PERCENT, FINALS_LEAD_DAYS, 'FINAL', finals_audience, listed=False),
+             'Own part of a course with a final exam coming. Each course goes a few days '
+             'before its exam.', 20, 3, 'FINAL', exam_audience, planner=True),
+    Template(Campaign.MIDTERMS, 'Midterms: complete the set',
+             'Own part of a course with a midterm coming. Each course goes a few days '
+             'before its exam.', 20, 3, 'MIDTERM', exam_audience, planner=True),
 ]}
 
 WINBACK_PERCENT = TEMPLATES[Campaign.WINBACK].percent
@@ -407,17 +428,22 @@ def clean_options(kind, data):
             years.append(int(y))
         elif y:
             raise ValueError('Years are 1 to 4, or "unknown".')
-    course = None
-    if kind == Campaign.FINALS:
+    course, default_percent = None, t.percent
+    if kind in EXAM_KINDS:
+        word = 'final' if kind == Campaign.FINALS else 'midterm'
+        period = exam_period(kind)
+        if not period:
+            raise ValueError(f'There are no {word} exam dates yet.')
+        default_percent = period['percent']
         try:
             course = Course.objects.get(pk=int(data.get('course')))
         except (TypeError, ValueError, Course.DoesNotExist) as exc:
-            raise ValueError('Pick the course this finals offer is for.') from exc
-        if not exam_dates(course.name):
-            raise ValueError(f'{course.name} has no final exam on the schedule.')
+            raise ValueError(f'Pick the course this {word} offer is for.') from exc
+        if not exam_dates(course.name, kind):
+            raise ValueError(f'{course.name} has no {word} exam on the schedule.')
     return {
         'course': course,
-        'percent': number('percent', t.percent, 1, 90),
+        'percent': number('percent', default_percent, 1, 90),
         'days': number('days', t.days, 1, 60),
         'years': years,
         'colleges': as_list('colleges'),
@@ -431,10 +457,11 @@ def audience(kind, opts=None):
     whole group before narrowing, for the page to show."""
     opts = opts or {}
     before = CampaignRecipient.objects.filter(campaign__kind=kind)
-    if kind == Campaign.FINALS:
-        course = opts.get('course')
-        rows = finals_audience(course.pk) if course else []
-        before = before.filter(campaign__course=course)
+    if kind in EXAM_KINDS:
+        course, period = opts.get('course'), exam_period(kind)
+        rows = exam_audience(course.pk) if course else []
+        before = before.filter(campaign__course=course,
+                               campaign__filters__period=period['key'] if period else '')
     else:
         rows = TEMPLATES[kind].audience()
     years = student_years([r['user'].pk for r in rows])
@@ -460,6 +487,8 @@ def audience(kind, opts=None):
 
 def count(kind):
     """How many a campaign would reach now, before any narrowing."""
+    if kind in EXAM_KINDS:   # students owning part of a course whose exam is still ahead
+        return sum(r['partial'] for r in exam_schedule(kind) if r['state'] != 'over')
     return len(TEMPLATES[kind].audience())
 
 
@@ -512,10 +541,15 @@ def create(kind, admin, opts=None):
     if not rows:
         return None
     course = opts.get('course')
-    until = finals_valid_until(course) if kind == Campaign.FINALS else valid_until(opts['days'])
+    filters = {k: opts[k] for k in ('years', 'colleges', 'skip_previous') if opts.get(k)}
+    if kind in EXAM_KINDS:
+        until = exam_valid_until(course, kind)
+        filters['period'] = exam_period(kind)['key']
+    else:
+        until = valid_until(opts['days'])
     campaign = Campaign.objects.create(
         kind=kind, percent=opts['percent'], valid_until=until, created_by=admin, course=course,
-        filters={k: opts[k] for k in ('years', 'colleges', 'skip_previous') if opts.get(k)})
+        filters=filters)
     codes = DiscountCode.objects.bulk_create([
         DiscountCode(code=code, kind=DiscountCode.PERCENT, percent=opts['percent'],
                      allowed_emails=[row['user'].email.strip().lower()], max_uses=1,
